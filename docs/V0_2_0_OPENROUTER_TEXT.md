@@ -109,6 +109,23 @@ The private archive validates image integrity during materialization, and the
 session rechecks the conversation revision before dispatch. Composer integration,
 transcript restoration checks and live acceptance belong to later H work.
 
+### H2 acceptance requirements
+
+An abandoned first send can leave a private archive reservation before the
+first conversation row is committed. These reservations count toward the shared
+archive limits. H2 must verify repeated first-send cancellation, failure and
+restart under capacity pressure, including eventual safe reclamation. Reclaim
+only with positive ownership and lifecycle evidence that excludes live replay
+and in-flight commits. Preserve archives when the database row is missing or
+ownership is uncertain.
+
+Image replay v2 is forward-only. A reader that only understands v1 can load the
+display transcript but cannot continue or delete a v2 conversation through the
+app. Rolling back does not convert v2 rows or release their archive space.
+Keep the database and private archive together during rollback. Restore a
+v2-capable build to continue or delete those conversations. Text-only rows use
+the existing v1 envelope and retain their rollback behavior.
+
 ## Disposable emulator fixture
 
 Use a verified disposable round Wear AVD. Install the debug APK and start
