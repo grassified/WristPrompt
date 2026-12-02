@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.OpenRouterKeyState
 import io.github.grassified.wristprompt.auth.RouteSelectionState
+import io.github.grassified.wristprompt.storage.SecureStorageException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,9 @@ internal data class OpenRouterCatalogState(
     val selectedId: String? = null,
     val details: PublicModelCandidate? = null,
     val endpoints: EndpointDetails? = null,
+    val providerPicker: Boolean = false,
+    val providers: OpenRouterProviders? = null,
+    val providerMetadataTime: Long? = null,
 )
 
 private data class CatalogScope(val routeRevision: Long, val keyGeneration: Long?, val keyStorageError: Boolean)
@@ -31,9 +35,13 @@ internal class OpenRouterCatalogViewModel(
     private val key: StateFlow<OpenRouterKeyState>,
     private val catalog: PublicModelCatalog,
     private val endpointSource: PublicEndpointSource? = null,
+    private val textRoute: OpenRouterTextRoute? = null,
+    private val providerDiscovery: OpenRouterProviderDiscovery? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(OpenRouterCatalogState())
     val state = mutableState.asStateFlow()
+    val textSelection = textRoute?.target
+    val integratesProviders get() = providerDiscovery != null
     private var scope: CatalogScope? = null
     private var visible = false
     private var load: Job? = null
@@ -56,7 +64,7 @@ internal class OpenRouterCatalogViewModel(
         visible = false
         cancelLoad()
         cancelEndpointLoad()
-        mutableState.value = mutableState.value.copy(loading = false, result = null, query = "", details = null, endpoints = null)
+        mutableState.value = mutableState.value.copy(loading = false, result = null, query = "", details = null, endpoints = null, providerPicker = false, providers = null, providerMetadataTime = null)
     }
 
     fun refresh() {
@@ -66,12 +74,16 @@ internal class OpenRouterCatalogViewModel(
         cancelLoad()
         cancelEndpointLoad()
         val request = operation
-        mutableState.value = mutableState.value.copy(loading = true, result = null, details = null, endpoints = null)
+        mutableState.value = mutableState.value.copy(loading = true, result = null, details = null, endpoints = null, providerPicker = false, providers = null, providerMetadataTime = null)
         load = viewModelScope.launch {
             if (expectedScope != currentScope()) return@launch
             val result = catalog.load()
             if (isActive && visible && request == operation && expectedScope == currentScope()) {
                 mutableState.value = mutableState.value.copy(loading = false, result = result)
+                val selected = textRoute?.availableTarget()
+                if (selected != null && (result !is PublicCatalogResult.Loaded ||
+                    result.candidates.none { it == selected.model })
+                ) textRoute.invalidateSelection()
             }
         }
     }
@@ -83,6 +95,11 @@ internal class OpenRouterCatalogViewModel(
 
     fun searchToken(): Long = operation
 
+    fun chooseModel(id: String) {
+        showModel(id)
+        if (integratesProviders) selectCandidate(id)
+    }
+
     fun showModel(id: String) {
         if (!canInteract()) return
         val result = state.value.result as? PublicCatalogResult.Loaded ?: return
@@ -93,12 +110,68 @@ internal class OpenRouterCatalogViewModel(
 
     fun closeDetails() {
         cancelEndpointLoad()
-        mutableState.value = state.value.copy(details = null, endpoints = null)
+        mutableState.value = state.value.copy(details = null, endpoints = null, providerPicker = false, providers = null, providerMetadataTime = null)
     }
 
     fun selectCandidate(id: String) {
         if (!canInteract() || state.value.details?.id != id) return
+        if (state.value.selectedId != id) textRoute?.invalidateSelection()
         mutableState.value = state.value.copy(selectedId = id)
+        if (providerDiscovery != null) openProviders()
+    }
+
+    fun openProviders() {
+        val source = providerDiscovery ?: return
+        val route = textRoute ?: return
+        val expectedScope = scope ?: return
+        if (!canInteract()) return
+        val candidate = state.value.details?.takeIf { state.value.selectedId == it.id } ?: return
+        cancelEndpointLoad()
+        val request = endpointOperation
+        mutableState.value = state.value.copy(providerPicker = true, providers = null, providerMetadataTime = null)
+        endpointLoad = viewModelScope.launch {
+            val result = try {
+                val lease = route.discoveryLease()
+                if (lease == null) OpenRouterProviders.Failed(CatalogProblem.ACCESS_DENIED)
+                else source.load(candidate, lease)
+            } catch (_: SecureStorageException) {
+                OpenRouterProviders.Failed(CatalogProblem.ACCESS_DENIED)
+            }
+            if (isActive && canInteract() && scope == expectedScope && request == endpointOperation &&
+                state.value.details == candidate && state.value.providerPicker
+            ) {
+                val selected = route.availableTarget()
+                if (selected?.model?.id == candidate.id &&
+                    (result !is OpenRouterProviders.Loaded || selected.candidate !in result.providers)
+                ) route.invalidateSelection()
+                mutableState.value = state.value.copy(providers = result, providerMetadataTime = System.currentTimeMillis())
+            }
+        }
+    }
+
+    fun selectProvider(slug: String): Boolean {
+        val route = textRoute ?: return false
+        if (!canInteract()) return false
+        val current = state.value
+        val model = current.details?.takeIf { current.selectedId == it.id } ?: return false
+        val loadedAt = current.providerMetadataTime?.takeIf(route::metadataIsFresh) ?: run {
+            openProviders()
+            return false
+        }
+        val result = current.providers as? OpenRouterProviders.Loaded ?: return false
+        val selected = result.providers.singleOrNull { it.provider.slug == slug } ?: return false
+        route.select(model, selected, loadedAt)
+        return route.availableTarget()?.let { it.model == model && it.candidate == selected } == true
+    }
+
+    fun inspectProviderEndpoints() {
+        val loaded = state.value.providers as? OpenRouterProviders.Loaded ?: return
+        if (canInteract()) mutableState.value = state.value.copy(endpoints = EndpointDetails.Loaded(loaded.endpoints))
+    }
+
+    fun closeProviders() {
+        cancelEndpointLoad()
+        mutableState.value = state.value.copy(providerPicker = false, providers = null, providerMetadataTime = null)
     }
 
     fun openEndpoints() {
@@ -157,6 +230,7 @@ internal class OpenRouterCatalogViewModel(
         val current = currentScope()
         if (scope == current) return
         scope = current
+        textRoute?.invalidateSelection()
         cancelLoad()
         cancelEndpointLoad()
         mutableState.value = OpenRouterCatalogState(onOpenRouter = current != null)

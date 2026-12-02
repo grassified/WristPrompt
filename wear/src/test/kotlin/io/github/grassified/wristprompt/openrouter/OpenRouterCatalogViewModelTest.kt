@@ -310,10 +310,10 @@ class OpenRouterCatalogViewModelTest {
         val catalog = PublicModelCatalog { suspendCoroutine { pending += it } }
         private val endpointPending = mutableListOf<Continuation<EndpointDetails>?>()
         val endpointRequests = mutableListOf<String>()
-        val model = OpenRouterCatalogViewModel(route, key, catalog) { candidate ->
+        val model = OpenRouterCatalogViewModel(route, key, catalog, endpointSource = { candidate ->
             endpointRequests += candidate.id
             suspendCoroutine { endpointPending += it }
-        }
+        })
 
         fun openEndpoints(id: String) {
             model.showModel(id)

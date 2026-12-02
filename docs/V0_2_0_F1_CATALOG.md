@@ -1,5 +1,9 @@
 # v0.2.0 F1 | Public OpenRouter model catalog
 
+This document records the original milestone. See the current
+[provider-restricted text policy](V0_2_0_OPENROUTER_TEXT.md) for the superseding
+routing decision.
+
 On the watch, select **OpenRouter API key** in **Account & Connection**, then
 open **Browse OpenRouter models**. Browsing works before key setup. Search uses
 the watch keyboard and matches the display name, model ID, and canonical slug

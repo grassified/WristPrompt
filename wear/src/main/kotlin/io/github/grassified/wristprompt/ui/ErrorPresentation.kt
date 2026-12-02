@@ -4,7 +4,7 @@ import io.github.grassified.wristprompt.openai.*
 
 /** Static display metadata only. Actions are explicit UI events, never retries or route selection. */
 internal enum class RecoveryAction(val label: String) {
-    ASK("Ask"), ACCOUNT("Account & Connection"), MODELS("Reload models"),
+    ASK("Ask"), CHOOSE_MODEL("Choose model"), ACCOUNT("Account & Connection"), MODELS("Reload models"),
     USAGE("Manage usage"), DIAGNOSTICS("Diagnostics"), NEW_CHAT("New Chat"),
 }
 // The fixed large-font control can share its band with Latest; keep its destination recognizable.
@@ -49,14 +49,27 @@ internal fun errorPresentation(problem: ApiProblem): ErrorPresentation = when (p
     ApiProblem.PROTOCOL -> ErrorPresentation("Couldn't read the response", "Start a new message later.")
 }
 
+private fun openRouterError(problem: ApiProblem): ErrorPresentation = when (problem) {
+    ApiProblem.INVALID_API_KEY -> ErrorPresentation("OpenRouter key rejected", "Check the saved key.", RecoveryAction.ACCOUNT)
+    ApiProblem.API_LIMIT -> ErrorPresentation("OpenRouter usage unavailable", "Check workspace credits or rate limits.", RecoveryAction.ACCOUNT)
+    ApiProblem.PERMISSION -> ErrorPresentation("OpenRouter access denied", "Check workspace and provider restrictions.", RecoveryAction.ACCOUNT)
+    ApiProblem.NO_MODELS, ApiProblem.STALE_ACCOUNT -> ErrorPresentation("OpenRouter route unavailable",
+        "Check your model and provider selection and workspace restrictions.", RecoveryAction.CHOOSE_MODEL)
+    ApiProblem.INVALID_REQUEST -> ErrorPresentation("OpenRouter message unavailable",
+        "Shorten this message or choose a model with a larger context.")
+    else -> errorPresentation(problem)
+}
+
 internal fun chatError(chat: ChatState): ErrorPresentation? = when {
+    chat.openRouter && chat.stage == ChatStage.COMPOSING && chat.problem != null -> openRouterError(chat.problem)
     chat.problem in setOf(ApiProblem.GENERATION_OUTPUT, ApiProblem.GENERATION_UNSUPPORTED, ApiProblem.GENERATION_PROMPT, ApiProblem.IMAGES_UNSUPPORTED, ApiProblem.IMAGE_UNAVAILABLE, ApiProblem.IMAGE_LIMIT, ApiProblem.IMAGE_TEXT_REQUIRED) -> errorPresentation(chat.problem!!)
     chat.problem == ApiProblem.THINKING_UNSUPPORTED -> errorPresentation(ApiProblem.THINKING_UNSUPPORTED)
     chat.problem == ApiProblem.CHAT_STORAGE -> errorPresentation(ApiProblem.CHAT_STORAGE)
     chat.limitReached && chat.stage !in setOf(ChatStage.FAILED, ChatStage.CANCELLED) -> ErrorPresentation("Start a new chat to continue", action = RecoveryAction.NEW_CHAT)
     chat.stage == ChatStage.CANCELLED -> ErrorPresentation("Response stopped", EXCLUDED_RESPONSE)
     chat.stage == ChatStage.FAILED -> {
-        val error = chat.problem?.let(::errorPresentation) ?: ErrorPresentation("Couldn't send message")
+        val error = chat.problem?.let { if (chat.openRouter) openRouterError(it) else errorPresentation(it) }
+            ?: ErrorPresentation("Couldn't send message")
         if (chat.partial.isNotEmpty() && chat.problem !in setOf(ApiProblem.INTERRUPTED, ApiProblem.INCOMPLETE))
             error.copy(explanation = listOfNotNull(error.explanation, EXCLUDED_RESPONSE).joinToString("\n"))
         else error

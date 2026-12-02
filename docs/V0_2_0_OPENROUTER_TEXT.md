@@ -1,0 +1,135 @@
+# v0.2.0 OpenRouter text chat
+
+The model picker shows OpenRouter's display names and selection state. A second
+screen chooses one upstream provider for that model. Choices are in memory
+and follow the current credential generation and route revision. Reopening a
+saved chat can require choosing its original model and provider again.
+
+## Request contract
+
+The watch sends one HTTPS POST to `openrouter.ai/api/v1/chat/completions` with
+the dedicated ordinary OpenRouter key. The request has one explicit concrete
+model, approved text messages, streaming, a compatible `max_tokens` up to 1024,
+and this provider object.
+
+```json
+{
+  "only": ["selected-base-provider-slug"],
+  "allow_fallbacks": false,
+  "require_parameters": true,
+  "data_collection": "deny"
+}
+```
+
+Base slugs cover eligible variants and regions. Existing eligible tier endpoints
+can be within that scope. The selected deployment, quantization, service tier
+and region can vary. Account-wide restrictions and guardrails further narrow the
+provider pool. A conflicting restriction can yield a no-route response.
+[Provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+· [Guardrails](https://openrouter.ai/docs/guides/features/guardrails)
+· [Service tiers](https://openrouter.ai/docs/guides/features/service-tiers)
+
+Private endpoints can share a registered provider slug. The documented exception
+that retains private endpoints when combining `order` with disabled fallbacks
+is avoided by using the `only` filter. Private endpoints within the selected
+scope can still be eligible for accounts that have them. BYOK can prefer
+workspace provider keys, bill the upstream directly, or use shared capacity
+according to workspace settings. The supported acceptance configuration uses
+a standard workspace with shared capacity and excludes BYOK and private
+deployments. [Private endpoints](https://openrouter.ai/docs/guides/routing/private-endpoints)
+· [BYOK](https://openrouter.ai/docs/guides/overview/auth/byok)
+
+OpenRouter's documented privacy filter is separate from ZDR, OpenRouter
+handling and account observability. A response provider and billing field are
+post-dispatch observations. The adapter rejects unsupported identity, model,
+billing or tool activity when reported. A missing usage field provides no
+evidence about activity. [Provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+· [OpenAPI](https://openrouter.ai/openapi.json)
+
+The app submits no model fallback list, preset, alias, tool, or intentional
+non-text request. The app sends disable-only entries where the Chat
+Completions schema defines an `enabled` flag. API presets require an explicit
+reference. Workspace defaults can be locked against overrides. Alignment,
+moderation, Jev Router, Switchyard Router and web fetch have no disable-only
+form in the published schema. Live acceptance must establish a workspace
+without these defaults, locked overrides or conditional processing before
+enabling Send.
+[Plugins](https://openrouter.ai/docs/guides/features/plugins/overview)
+· [Presets](https://openrouter.ai/blog/tutorials/presets/)
+· [Latest model aliases](https://openrouter.ai/docs/guides/features/latest-resolution)
+
+## Discovery and replay
+
+The authenticated registry and per-model metadata calls are bounded and use
+the dedicated credential. Public candidate selection uses registry slugs and
+exact unique provider names shared by the descriptive records. Endpoint tags
+are display metadata. Candidate compatibility uses reported text modalities,
+parameter support and limits. Request-time routing enforces account eligibility.
+Errors return to the picker. The model-level `/models/user` endpoint is not a
+prerequisite and ordinary-key access remains unverified.
+[Registry](https://openrouter.ai/docs/api/api-reference/providers/list-all-providers)
+· [Endpoint metadata](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model)
+· [User models](https://openrouter.ai/docs/api/api-reference/models/list-models-filtered-by-user-provider-preferences-privacy-settings-and-guardrails)
+
+The session Job owns the one HTTP call and cancels it on Stop. A one-shot
+request body and disabled retries, redirects and authentication follow-ups
+prevent automatic inference duplicates. The adapter requires a validated stop,
+terminal marker and clean EOF. Failure, cancellation and incomplete content
+stay in the live display. SQLite v2 stores an independently versioned OpenRouter
+replay envelope and the completed transcript in one commit. Continuation checks
+the row's owner, billing route, exact model, upstream, policy and replay version
+and the current credential generation and selection. On restart the app opens
+saved text idle. Explicitly reopen the compatible chat to continue.
+[Chat Completions](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
+· [Streaming](https://openrouter.ai/docs/api_reference/streaming)
+
+Production Send is closed pending live acceptance of ordinary-key metadata,
+request-time routing and the supported workspace restrictions.
+
+## Disposable emulator fixture
+
+Use a verified disposable round Wear AVD. Install the debug APK and start
+`io.github.grassified.wristprompt/.openrouter.DebugOpenRouterTextActivity`. This
+activity keeps a separate synthetic SQLite history and answers requests in
+process. Use `--es fixture slow` on a fresh process to exercise Stop, or
+`--es fixture error` to exercise the no-route error. After selecting the fixture
+model and provider, deliver `-f 0x20000000 --ez draft-fixture true` to the same
+activity to seed a fixed draft when the emulator keyboard is unavailable.
+Open Ask, review the draft, acknowledge the disclosure, then press Send.
+Restart the app without clearing its data to check history and explicit reopen.
+
+The disposable 480×480 round Wear run used the fixed draft input. It
+exercised the native picker and provider screen, first-send disclosure,
+streaming, Stop, no-route errors, process restart, explicit reopen and
+successful continuation. The SQLite v2 fixture held two completed exchanges
+and excluded the cancelled and failed attempts. Virtual rotary input moved the
+transcript at 1.5× text size.
+
+## Live acceptance before enabling OpenRouter Send
+
+1. Use a dedicated standard OpenRouter workspace and ordinary inference key
+   with a low spending limit. Verify shared OpenRouter billing, no upstream
+   keys or private deployments, and no locked plugin or indirect routing
+   defaults in the workspace. Keep the key and raw Activity details private.
+2. Test authenticated GETs of the provider registry and selected model's
+   endpoint metadata. Record ordinary-key access status. Check whether
+   `/models/user` is available to the ordinary key independently. Treat its
+   result as model-level filtering. Confirm a 401 or 403 gives an explicit
+   error and leaves the authenticated operation closed.
+3. Select a concrete text model and one base provider slug from the registry.
+   Confirm account restrictions that exclude the provider produce a no-route
+   result without a second attempt. Inspect the selected model and provider
+   on the watch before sending.
+4. In an explicitly authorized acceptance build, send one benign short prompt.
+   Confirm streaming and record the requested model, observed provider and
+   model, provider attempts shown by Activity, and billing basis. Check usage
+   for unsupported tool activity and verify the expected credit charge. Treat
+   response identity as post-dispatch evidence.
+5. Stop a separate benign stream. Confirm the watch stops reading, leaves any
+   partial reply outside saved replay, and report any observed cost.
+6. Restart the app. Reopen the completed conversation, select its original
+   model and provider, continue explicitly, and verify context. Change model
+   or provider and verify the old transcript opens read-only.
+7. On the physical Wear device, repeat the ordinary-key setup and restart,
+   model/provider selection, text, Stop, continuation, enlarged text and
+   rotary checks. Verify the existing OpenAI route on the exact build.

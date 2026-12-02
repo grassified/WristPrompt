@@ -1,5 +1,9 @@
 # v0.2.0 G0 | OpenRouter Chat Completions streaming
 
+This document records the original milestone. See the current
+[provider-restricted text policy](V0_2_0_OPENROUTER_TEXT.md) for the superseding
+routing decision.
+
 ## Protocol reviewed on 2026-12-01
 
 The [Chat Completions reference](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)

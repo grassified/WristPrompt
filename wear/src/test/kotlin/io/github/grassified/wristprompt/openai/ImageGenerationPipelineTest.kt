@@ -158,8 +158,14 @@ class ImageGenerationPipelineTest {
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         val root = folder.newFolder(); val files = files(root)
         val store = Store().apply { completing = { entered.complete(Unit); release.await(); throw ConversationStorageException() } }
-        val p = Provider(); val vm = vm(store, p, files); runCurrent(); vm.draft("draw"); vm.generateImage(); entered.await()
+        val p = Provider(); val vm = vm(store, p, files); runCurrent()
+        val scope = vm.viewModelScope.coroutineContext.job
+        val existingJobs = scope.children.toSet()
+        vm.draft("draw"); vm.generateImage(); entered.await()
+        val generation = scope.children.single { it !in existingJobs }
         vm.stop(); release.complete(Unit); vm.done()
+        // Terminal presentation can be observed before the generation Job returns.
+        generation.join()
         assertEquals(ChatStage.FAILED, vm.chat.value.stage); assertEquals(ApiProblem.CHAT_STORAGE, vm.chat.value.problem)
         assertTrue(store.entry!!.snapshot.replay.isEmpty()); assertTrue(vm.chat.value.messages.none { it.generated != null })
         assertTrue(root.walkTopDown().any { it.isFile }) // Reservation is not canonical ownership.

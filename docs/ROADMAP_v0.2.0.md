@@ -87,7 +87,7 @@ its issue open.
   ChatGPT-plan and OpenAI API-key selection, credentials, model state, history,
   thinking and existing image paths retain their behavior.
 - OpenRouter has separate setup, a bounded searchable catalog, one explicitly
-  selected model and eligible upstream endpoint, text streaming, supported
+  selected concrete model and upstream provider, text streaming, supported
   local image input, real HTTP Stop and actionable errors.
 - History and attachment access are provider/route/owner scoped. Validated
   completed turns restore idle and continue only on explicit Send using the
@@ -111,7 +111,7 @@ separately. The entries below are issue drafts for owner review.
 | E. Isolate OpenRouter key setup and explicit route selection | L, C/D ownership contract | Separate encrypted record/alias and phone/watch transfer binding, no change to existing OpenAI formats. Negative tests for wrong peer/route, expiry, replay, lost ACK, key replacement, storage failure, stale lease and mixed-version pairs. Synthetic setup on emulators or targeted transport tests where Wear capability discovery is limited; live physical setup/restart later. |
 | F1. Browse and select public OpenRouter model candidates | M, E and official public catalog review | Bounded anonymous GET, local search, descriptive metadata and explicit candidate selection. No account authorization or inference eligibility. See [F1 catalog and acceptance](V0_2_0_F1_CATALOG.md). |
 | F2a. Inspect descriptive per-model endpoint metadata | M, verified F1 merge | Read-only Wear screen and bounded fixture protocol. Ordinary-key access is unverified and production lookup is disabled. See [F2a endpoint metadata](V0_2_0_F2A_ENDPOINT_METADATA.md). |
-| F2. Validate account-scoped identity and one exact upstream | M–L, E/F1 and official endpoint review | Blocked on a documented programmatic selector that identifies exactly one account-eligible endpoint. Require authoritative capabilities and privacy compatibility. Cover unauthorized discovery, stale or ambiguous metadata, ineligible endpoints and unsupported parameters. |
+| F2. Select one upstream provider | M–L, E/F1, F2a and official routing review | Select a concrete model and a registry-backed base provider. Metadata proves candidate compatibility. OpenRouter enforces request eligibility. Exclude ambiguous mappings, aliases and unsupported options. See [routing policy](V0_2_0_OPENROUTER_TEXT.md). |
 | G0. Validate OpenRouter text streaming offline | M, verified F2a merge and official Chat Completions contract | Bounded SSE decoder and typed terminal adapter, offline adversarial fixtures, and no inference or durable replay wiring. See [G0 streaming foundation](V0_2_0_G0_OPENROUTER_STREAM.md). |
 | G. Stream and restore OpenRouter text chat | L, C–F2 and G0 | Fixtures for request destination, adapter-owned terminal interpretation, billing failures, midstream errors, premature EOF, Stop and late events. Verify provider A/B switch during preparation, transport and durable commit. OpenRouter history restores idle and continues only on the matching route. Fixture-based Watch acceptance first. |
 | H. Send supported local images through OpenRouter | M–L, F/G | Validate current and replayed image count/size/MIME/ownership before dispatch. Round-screen review and transcript restore. Negative cases for stale attachments, missing files, unsupported modality and cancellation; no silent omission or remote URLs. Owner live acceptance on a verified capable upstream. |
@@ -214,7 +214,7 @@ isolation, links and whitespace. Exercise protocol/storage/setup on disposable
 fixtures and emulator. Separately record production-signed Galaxy Watch 7
 acceptance for the advertised candidate, including in-place upgrade from
 v0.1.2 and OpenAI route preservation. A usable OpenRouter account and an eligible
-text/image endpoint are prerequisites for live v0.2.0 acceptance. Keep the
+provider scope with eligible text/image capabilities are prerequisites for live v0.2.0 acceptance. Keep the
 release pending if that gate is unavailable.
 
 The current GitHub workflow signs and then publishes from an annotated tag.

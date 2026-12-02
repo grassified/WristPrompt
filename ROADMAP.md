@@ -586,3 +586,9 @@ CommonMark/Compose renderer. No provider or unrelated v0.2.0 implementation.
 Automated/emulator results and the owner physical checklist live in
 [math candidate acceptance](docs/V0_1_2_MATH.md). Physical acceptance remains
 unverified; no release publication is authorized by this implementation gate.
+
+## OpenRouter text chat in v0.2.0
+
+The user selects a concrete model and an upstream provider. OpenRouter chooses
+an eligible endpoint in that provider's scope. See the [v0.2.0 release plan](docs/ROADMAP_v0.2.0.md)
+and [routing acceptance](docs/V0_2_0_OPENROUTER_TEXT.md).

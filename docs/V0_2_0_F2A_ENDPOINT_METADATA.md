@@ -1,5 +1,7 @@
 # v0.2.0 F2a | Public endpoint metadata
 
+This records the original F2a result. The [December 2 routing decision](V0_2_0_OPENROUTER_TEXT.md) adopts provider-level routing and preserves the findings below.
+
 On the Wear OpenRouter route, open **Browse OpenRouter models**, select a
 public model candidate, and open **Endpoint metadata**. The screen identifies
 the candidate and labels both account eligibility and exact routing identity

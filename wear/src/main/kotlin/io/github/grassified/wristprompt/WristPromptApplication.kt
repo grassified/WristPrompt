@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import io.github.grassified.wristprompt.auth.OpenAiRevocation
 import io.github.grassified.wristprompt.storage.EncryptedRecord
 import io.github.grassified.wristprompt.openai.*
+import io.github.grassified.wristprompt.openrouter.OpenRouterTextRoute
+import io.github.grassified.wristprompt.openrouter.OpenRouterTextTransport
 import kotlinx.coroutines.launch
 import android.app.Application
 import android.content.Context
@@ -54,6 +56,10 @@ class WristPromptApplication : Application() {
     val conversations by lazy { io.github.grassified.wristprompt.storage.SqliteConversationStore(this) }
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val routes by lazy { ActiveRouteRepository(routeStore) { apiKeys.snapshot().mode } }
+    internal val openRouterText by lazy {
+        // Enable only after the ordinary-key workspace and routing acceptance in the text contract.
+        OpenRouterTextRoute(routes.state, openRouterKeys, OpenRouterTextTransport(), inferenceAccepted = false)
+    }
     val credentials by lazy { CredentialRouter(profiles, apiKeys, refresh::refresh, appScope, routes) }
     val apiKeyBridge by lazy { ApiKeySetupBridge(hostIds::getOrCreate, connectivity::reachablePeers, connectivity::request, apiKeys::prepare) }
     private val openAiHttp by lazy { OpenAiHttp() }

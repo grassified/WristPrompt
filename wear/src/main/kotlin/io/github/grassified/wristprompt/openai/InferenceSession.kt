@@ -1,6 +1,9 @@
 package io.github.grassified.wristprompt.openai
 
 import io.github.grassified.wristprompt.bridge.SafeDiagnostics
+import io.github.grassified.wristprompt.auth.OpenRouterKeyLease
+import io.github.grassified.wristprompt.openrouter.OpenRouterTextRoute
+import io.github.grassified.wristprompt.openrouter.PreparedOpenRouterText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -89,6 +92,29 @@ class InferenceSession(
     suspend fun image(catalog: PreparedCatalog, selected: String, input: List<JsonObject>,
         onProgress: suspend (StreamResult) -> Unit): StreamResult =
         generate(catalog, selected, input, InferenceConfiguration(), {}, onProgress, image = true)
+
+    internal suspend fun openRouterText(
+        route: OpenRouterTextRoute,
+        request: PreparedOpenRouterText,
+        lease: OpenRouterKeyLease,
+        onProgress: suspend (String) -> Unit,
+    ): StreamResult = coroutineScope {
+        val owner = currentCoroutineContext().job
+        register(owner, null)
+        try {
+            generation.withLock {
+                route.requireCurrent(request.target, lease)
+                owner.ensureActive()
+                val text = route.transport.stream(request, lease, owner,
+                    validate = { route.requireCurrent(request.target, lease) }, progress = onProgress)
+                route.requireCurrent(request.target, lease)
+                owner.ensureActive()
+                StreamResult().apply { accept(ResponseEvent.Completed(text)); end() }
+            }
+        } finally {
+            release(owner)
+        }
+    }
 
     private suspend fun generate(catalog: PreparedCatalog, selected: String, input: List<JsonObject>?, configuration: InferenceConfiguration,
         onCatalog: (PreparedCatalog) -> Unit, onProgress: suspend (StreamResult) -> Unit, image: Boolean = false): StreamResult = coroutineScope {

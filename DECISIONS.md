@@ -1467,3 +1467,20 @@ Native work is serialized off Main and bounded; it cannot be forcibly cancelled
 mid-call. Stop remains independent. Bundle OFL Noto Sans Math for extended math
 planes while retaining system prose fonts. No signing, billing, transport or
 provider changes; no automatic publication or physical PASS.
+
+## 2026-12-02 — OpenRouter provider-restricted text routing
+
+For v0.2.0 the user explicitly chooses one concrete OpenRouter model and one
+base provider slug. OpenRouter chooses an eligible endpoint within that scope.
+Deployment, region, quantization and service tier can vary. Exact endpoint
+pinning remains a possible advanced feature. This decision supersedes the
+exact-endpoint requirement recorded in [F2a](docs/V0_2_0_F2A_ENDPOINT_METADATA.md).
+F2a established descriptive metadata only. It left ordinary-key access, exact
+selector identity and live routing unverified.
+
+Use one `provider.only` entry, disabled fallbacks, required parameter support
+and `data_collection="deny"` for text. User selection and successful request-time
+enforcement determine the destination. Exclude aliases and routing shortcuts.
+Use one explicit Send, one billing route, and a completed-only replay codec
+bound to the selected model, provider, billing and policy. See
+[the text routing contract](docs/V0_2_0_OPENROUTER_TEXT.md).
