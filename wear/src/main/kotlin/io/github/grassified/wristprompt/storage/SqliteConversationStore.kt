@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import io.github.grassified.wristprompt.images.ImageLimits
 import io.github.grassified.wristprompt.openai.ContentPart
 import io.github.grassified.wristprompt.openai.ConversationSnapshot
 import kotlinx.coroutines.CancellationException
@@ -60,10 +61,23 @@ class SqliteConversationStore(context: Context) : ConversationStore {
             }
         }
     }
-    override suspend fun save(entry: ConversationEntry): ConversationEntry = access { db ->
+    override suspend fun save(entry: ConversationEntry) = save(entry, sentArchiveToken = null)
+
+    override suspend fun saveWithSentArchive(entry: ConversationEntry, token: String) = save(entry, sentArchiveToken = token)
+
+    private suspend fun save(entry: ConversationEntry, sentArchiveToken: String?): ConversationEntry = access { db ->
         val (body, replay) = ConversationCodec.encode(entry)
         transaction(db) {
             val existing = exists(db, entry.id)
+            if (sentArchiveToken == null) {
+                require(!db.rawQuery("SELECT 1 FROM sent_archive_reservations WHERE id=?", arrayOf(entry.id)).use { it.moveToFirst() })
+            } else {
+                require(!existing && OpenRouterReplayCodec.supports(entry.key))
+                require(entry.snapshot.messages.any { message -> message.parts.any { it is ContentPart.ImageAttachment } })
+                // Consume the matching reservation in the same transaction as publishing replay.
+                check(db.delete("sent_archive_reservations", "id=? AND owner=? AND model=? AND token=? AND revoked=0",
+                    arrayOf(entry.id, entry.owner, entry.model, sentArchiveToken)) == 1)
+            }
             if (existing) {
                 val current = requireLiveReplay(db, entry.key, entry.revision)
                 require(entry.openRouterBinding == current.openRouterBinding)
@@ -167,6 +181,36 @@ class SqliteConversationStore(context: Context) : ConversationStore {
         }
     }
 
+    override suspend fun reserveSentArchive(entry: ConversationEntry, token: String): Unit = access { db ->
+        ConversationCodec.validateReservation(entry)
+        require(OpenRouterReplayCodec.supports(entry.key) && entry.revision == 0L && entry.snapshot.replay.isEmpty())
+        require(ImageLimits.validId(token))
+        transaction(db) {
+            require(!exists(db, entry.id))
+            db.insertOrThrow("sent_archive_reservations", null, ContentValues().apply {
+                put("id", entry.id); put("owner", entry.owner); put("model", entry.model); put("token", token)
+            })
+        }
+    }
+
+    override suspend fun sentArchiveReservations(): List<Pair<String, String>> = access { db ->
+        db.rawQuery("SELECT substr(id,1,37),substr(token,1,37) FROM sent_archive_reservations", null).use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getString(0) to rows.getString(1)) }
+        }
+    }
+
+    override suspend fun revokeSentArchive(id: String, token: String): Boolean = access { db ->
+        // Positive evidence is the exact durable claim. A remaining live or deleted row takes precedence.
+        // After revocation no stale writer carrying this token can publish a conversation.
+        db.update("sent_archive_reservations", ContentValues().apply { put("revoked", 1) },
+            "id=? AND token=? AND owner IN (SELECT scope FROM owners) AND NOT EXISTS (SELECT 1 FROM conversations WHERE id=?)",
+            arrayOf(id, token, id)) == 1
+    }
+
+    override suspend fun forgetRevokedSentArchive(id: String, token: String): Unit = access { db ->
+        db.delete("sent_archive_reservations", "id=? AND token=? AND revoked=1", arrayOf(id, token))
+    }
+
     override suspend fun delete(key: ConversationKey, revision: Long) = access { db ->
         transaction(db) {
             requireLiveReplay(db, key, revision)
@@ -230,6 +274,13 @@ class SqliteConversationStore(context: Context) : ConversationStore {
             db.execSQL("ALTER TABLE conversations ADD COLUMN $PROVIDER_COLUMN")
             db.execSQL("ALTER TABLE conversations ADD COLUMN $REPLAY_FORMAT_COLUMN")
             db.execSQL("UPDATE conversations SET provider=?, replay_format=? WHERE $LEGACY_ROUTE", openAiHistoryArgs)
+        }
+        override fun onOpen(db: SQLiteDatabase) {
+            super.onOpen(db)
+            // Additive bookkeeping keeps SQLite v2 and existing v1/v2 replay readers compatible.
+            db.execSQL("CREATE TABLE IF NOT EXISTS sent_archive_reservations(" +
+                "id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES owners(scope),model TEXT NOT NULL," +
+                "token TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)")
         }
         override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { throw ConversationStorageException() }
     }

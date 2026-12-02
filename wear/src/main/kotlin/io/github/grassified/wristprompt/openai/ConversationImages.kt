@@ -5,15 +5,14 @@ import io.github.grassified.wristprompt.storage.ConversationEntry
 import io.github.grassified.wristprompt.storage.ConversationKey
 import io.github.grassified.wristprompt.storage.ConversationStore
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 
-/** Independent private replay ownership, reusing D7-C's bounded atomic file store.
- * Files commit BEFORE any conversation reference; library tombstones cannot reach them.
- * Conservative reservations (including failed attempts) live until explicit chat deletion.
- */
+/** Private replay copies commit before conversation references. Library tombstones cannot reach them. */
 class ConversationImages(
     private val root: File,
     private val library: ImageFileStore,
@@ -22,12 +21,34 @@ class ConversationImages(
     companion object { const val MAX_TOTAL_BYTES = 64L * 1024 * 1024 }
     private val mutex = Mutex()
     private val stores = mutableMapOf<String, ImageFileStore>()
+    private val firstSends = mutableMapOf<String, String>()
+    private val ownedFile = Regex("[0-9a-f-]{36}-[1-9][0-9]{0,18}-(image|thumb)\\.jpg(\\.part)?")
+    private val reservationFile = Regex("first-send-[0-9a-f-]{36}")
+
+    internal suspend fun <T> firstSend(database: ConversationStore, chat: String, send: suspend (String) -> T): T {
+        val token = ImageLimits.newId()
+        try {
+            mutex.withLock {
+                check(chat !in firstSends)
+                firstSends[chat] = token
+            }
+            return send(token)
+        } finally {
+            // The caller's stream and any non-cancellable SQLite commit have finished unwinding.
+            withContext(NonCancellable + Dispatchers.IO) {
+                mutex.withLock {
+                    if (firstSends.remove(chat, token)) reclaim(database, chat, token)
+                }
+            }
+        }
+    }
+
     private fun store(id: String): ImageFileStore {
         require(ImageLimits.validId(id))
         return stores.getOrPut(id) { ImageFileStore(File(root, id)) }
     }
     suspend fun prepare(database: ConversationStore, entry: ConversationEntry, selected: List<String>,
-        input: List<JsonObject>): List<JsonObject> = withContext(Dispatchers.IO) {
+        input: List<JsonObject>, sentArchiveToken: String? = null): List<JsonObject> = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
                 require(selected.size <= ImageLimits.MAX_BATCH && selected.distinct().size == selected.size)
@@ -40,9 +61,17 @@ class ConversationImages(
                 require(ImageLimits.validId(chat))
                 if (input.dropLast(1).any { ImageInput.ids(it).isNotEmpty() } && !File(root, "$chat/catalog.json").isFile)
                     throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE, requestNotSent = true)
-                val archive = store(chat)
                 // Validate the WHOLE selection before retaining anything; never trust stale records.
                 val contents = selected.map { id -> library.content(id).let { validate(it.record(id), it) } }
+                if (sentArchiveToken != null) {
+                    val directory = File(root, chat)
+                    require(firstSends[chat] == sentArchiveToken && !Files.exists(directory.toPath(), NOFOLLOW_LINKS))
+                    database.reserveSentArchive(entry, sentArchiveToken)
+                    if (!root.isDirectory) check(root.mkdirs())
+                    check(directory.mkdir())
+                    check(File(directory, "first-send-$sentArchiveToken").createNewFile())
+                }
+                val archive = store(chat)
                 val catalog = archive.load()
                 val newRecords = contents.mapIndexed { index, content -> content.record(selected[index]) }
                     .filter { next -> catalog.records.none { it.id == next.id } }
@@ -95,21 +124,54 @@ class ConversationImages(
         }
     }
 
-    /** An absent row cannot distinguish a fresh reservation from a lost database. */
     suspend fun recover(database: ConversationStore) = withContext(Dispatchers.IO) { mutex.withLock {
+        try {
+            database.sentArchiveReservations().forEach { (chat, token) ->
+                if (chat !in firstSends) reclaim(database, chat, token)
+            }
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { /* Preserve files when the reservation cannot be established. */ }
+
         root.listFiles().orEmpty().filter { it.isDirectory && ImageLimits.validId(it.name) }.take(1000).forEach {
             try {
-                if (database.sentArchiveWasDeleted(it.name)) cleanup(it.name)
+                if (it.name !in firstSends && database.sentArchiveWasDeleted(it.name)) cleanup(it.name)
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) { /* Preserve files when the tombstone cannot be established. */ }
         }
     } }
 
+    private suspend fun reclaim(database: ConversationStore, chat: String, token: String) {
+        if (!ImageLimits.validId(chat) || !ImageLimits.validId(token)) return
+        try {
+            val directory = File(root, chat)
+            val marker = File(directory, "first-send-$token")
+            val files = if (Files.exists(directory.toPath(), NOFOLLOW_LINKS)) {
+                if (!Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS)) return
+                directory.listFiles()?.toList() ?: return
+            } else emptyList()
+            // A crash before writing the marker can leave an empty directory. A populated
+            // directory requires a matching marker and exclusively recognized regular files.
+            if (files.isNotEmpty() && (marker !in files || files.any {
+                    !Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) || (it != marker && !isArchiveFile(it.name))
+                })) return
+            if (!database.revokeSentArchive(chat, token)) return
+            for (file in files) {
+                if (file != marker && !file.delete() && file.exists()) return
+            }
+            if (marker in files && !marker.delete() && marker.exists()) return
+            if (!directory.delete() && directory.exists()) return
+            stores.remove(chat)
+            database.forgetRevokedSentArchive(chat, token)
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { /* Preserve files when the reservation cannot be established. */ }
+    }
+
+    private fun isArchiveFile(name: String) = name in setOf("catalog.json", "catalog.json.part") || ownedFile.matches(name)
+
     private fun cleanup(chat: String) {
         val directory = File(root, chat)
-        val owned = Regex("[0-9a-f-]{36}-[1-9][0-9]{0,18}-(image|thumb)\\.jpg(\\.part)?")
         directory.listFiles().orEmpty().forEach {
-            if (it.isFile && (it.name in setOf("catalog.json", "catalog.json.part") || owned.matches(it.name))) it.delete()
+            if (it.isFile && (isArchiveFile(it.name) || reservationFile.matches(it.name))) it.delete()
         }
         directory.delete()
         stores.remove(chat)

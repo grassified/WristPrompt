@@ -46,8 +46,8 @@ billing or tool activity when reported. A missing usage field provides no
 evidence about activity. [Provider routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 · [OpenAPI](https://openrouter.ai/openapi.json)
 
-The app submits no model fallback list, preset, alias, tool, or intentional
-non-text request. The app sends disable-only entries where the Chat
+The app submits no model fallback list, preset, alias or tool. It requests text
+output, with local photos allowed under the image capability below. The app sends disable-only entries where the Chat
 Completions schema defines an `enabled` flag. API presets require an explicit
 reference. Workspace defaults can be locked against overrides. Alignment,
 moderation, Jev Router, Switchyard Router and web fetch have no disable-only
@@ -106,8 +106,10 @@ Image prices and model-family names do not establish compatibility.
 Text-only replay retains its v1 envelope. The v2 envelope contains ordered local
 IDs matched to the completed transcript and uses the same SQLite format key.
 The private archive validates image integrity during materialization, and the
-session rechecks the conversation revision before dispatch. Composer integration,
-transcript restoration checks and live acceptance belong to later H work.
+session rechecks the conversation revision before dispatch. H2 uses the native
+photo picker and composer for ordered text and photos. Text-only follow-ups to
+image chats still materialize the saved images. Preflight failures retain the
+draft and its selected photos.
 
 ### H2 acceptance requirements
 
@@ -116,8 +118,13 @@ first conversation row is committed. These reservations count toward the shared
 archive limits. H2 must verify repeated first-send cancellation, failure and
 restart under capacity pressure, including eventual safe reclamation. Reclaim
 only with positive ownership and lifecycle evidence that excludes live replay
-and in-flight commits. Preserve archives when the database row is missing or
-ownership is uncertain.
+and in-flight commits. A first image send records a SQLite reservation and
+places a matching marker in its private archive. Successful completion consumes
+the reservation in the same transaction that saves replay. Stop, failure and
+startup recovery revoke and reclaim proven abandoned reservations. Archive
+files without matching evidence are preserved, including older reservations
+with no conversation row. Copies from attempts on existing chats remain subject
+to that chat's explicit deletion.
 
 Image replay v2 is forward-only. A reader that only understands v1 can load the
 display transcript but cannot continue or delete a v2 conversation through the
@@ -144,6 +151,16 @@ streaming, Stop, no-route errors, process restart, explicit reopen and
 successful continuation. The SQLite v2 fixture held two completed exchanges
 and excluded the cancelled and failed attempts. Virtual rotary input moved the
 transcript at 1.5× text size.
+
+For the image fixture, start the same activity with `--es fixture images`.
+Choose Alder Image Fixture and Fixture Vision, seed text, and add photos with
+the normal picker. The `images-slow` and `images-error` modes exercise Stop
+and transport failure. Start again with `--ez omit-library true` to verify that
+thumbnails and replay use the private archive. Seed the follow-up with
+`--ez draft-fixture true --ez continuation true`. The fixture emits a distinct
+reply when it receives image history with a follow-up. Run the storage
+instrumentation with `-e checkpoint openrouter-archive` for recovery under
+archive capacity and stale ownership.
 
 ## Live acceptance before enabling OpenRouter Send
 

@@ -32,6 +32,7 @@ class ConversationStorageInstrumentation : Instrumentation() {
                     "seed" -> seedRestart()
                     "verify" -> verifyRestart()
                     "limits" -> verifyLimits()
+                    "openrouter-archive" -> OpenRouterArchiveFixture.verify(storageContext, context.assets) { phase = it }
                     "interrupt-write" -> interruptWrite()
                     "verify-interrupted-write" -> verifyInterruptedWrite()
                     else -> error("Unknown checkpoint mode")
@@ -40,6 +41,7 @@ class ConversationStorageInstrumentation : Instrumentation() {
             outcome.putString("stream", when (checkpoint) {
                 "legacy-v012" -> "PASS: v1 to v2, both owners and all four rows preserved, exact display/replay bytes, attachments and history lifecycle\n"
                 "migration-failures" -> "PASS: v1 rollback and retry, unknown route, incompatible metadata, safe attachment recovery and downgrade rejection\n"
+                "openrouter-archive" -> "PASS: first-send archive cancellation, failure, restart, capacity and stale ownership\n"
                 null -> "PASS: SQLite durable lifecycle, rollback, owner isolation, deletion, limits, failed-write rollback, record recovery, future schema, corruption preservation\n"
                 else -> "PASS: restart checkpoint $checkpoint\n"
             })

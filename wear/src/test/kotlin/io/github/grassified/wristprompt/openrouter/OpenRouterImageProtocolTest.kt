@@ -1,5 +1,6 @@
 package io.github.grassified.wristprompt.openrouter
 
+import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.OpenRouterKeyRepository
 import io.github.grassified.wristprompt.auth.RouteSelection
@@ -11,6 +12,9 @@ import io.github.grassified.wristprompt.openai.ApiFailure
 import io.github.grassified.wristprompt.openai.ApiProblem
 import io.github.grassified.wristprompt.openai.ChatConversation
 import io.github.grassified.wristprompt.openai.ConversationImages
+import io.github.grassified.wristprompt.openai.ChatStage
+import io.github.grassified.wristprompt.openai.InferenceAccessState
+import io.github.grassified.wristprompt.openai.InferenceViewModel
 import io.github.grassified.wristprompt.openai.ImageInput
 import io.github.grassified.wristprompt.openai.InferenceSession
 import io.github.grassified.wristprompt.openai.OpenAiHttp
@@ -21,11 +25,15 @@ import io.github.grassified.wristprompt.openai.TestConversationStore
 import io.github.grassified.wristprompt.storage.ConversationCodec
 import io.github.grassified.wristprompt.storage.ConversationEntry
 import io.github.grassified.wristprompt.storage.ConversationKey
+import io.github.grassified.wristprompt.storage.ConversationStorageException
 import io.github.grassified.wristprompt.storage.HistoryScope
 import io.github.grassified.wristprompt.storage.OpenRouterReplayBinding
 import io.github.grassified.wristprompt.storage.OpenRouterReplayCodec
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,6 +47,7 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.Executors
 import javax.imageio.ImageIO
 
 class OpenRouterImageProtocolTest {
@@ -160,6 +169,78 @@ class OpenRouterImageProtocolTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun composerKeepsPreflightDraftsAndContinuesRestoredImagesWithNoNewSelection() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val fixture = Fixture()
+        val viewModels = mutableListOf<InferenceViewModel>()
+        suspend fun viewModel(): InferenceViewModel {
+            val vm = withContext(main) { fixture.viewModel().also(viewModels::add) }
+            withTimeout(5000) { fixture.awaitHistoryLoad() }
+            return vm
+        }
+        suspend fun problem(vm: InferenceViewModel, expected: ApiProblem) =
+            withTimeout(5000) { vm.chat.first { it.problem == expected } }
+        suspend fun select(vm: InferenceViewModel, ids: List<String>) = withContext(main) {
+            assertTrue(vm.imageSelection.replace(vm.imageSelection.selected.value, ids, ids.toSet()))
+        }
+        try {
+            val ids = fixture.importImages(6)
+            fixture.select(selectedModel = model.copy(inputModalities = listOf("text")))
+            val unsupported = viewModel()
+            val draft = "Preserve the draft"
+            select(unsupported, ids.take(2))
+            withContext(main) { unsupported.draft(draft); unsupported.send() }
+            assertEquals(draft, problem(unsupported, ApiProblem.IMAGES_UNSUPPORTED).draft)
+            assertEquals(ids.take(2), unsupported.imageSelection.selected.value)
+            assertTrue(fixture.posted.isEmpty())
+            unsupported.viewModelScope.coroutineContext.job.cancelAndJoin()
+
+            val chat = ChatConversation()
+            val initial = fixture.entry(chat)
+            fixture.prepare(initial, ids)
+            chat.completeTurn("Saved image turn", ids)
+            fixture.save(initial, chat)
+            val vm = viewModel()
+            val restored = withTimeout(5000) { vm.chat.first { it.messages.isNotEmpty() } }
+            val message = restored.messages.first()
+            assertEquals(ids, message.attachments)
+            val oldScope = vm.sentImageScope.value
+            val opened = CompletableDeferred<Unit>()
+            withContext(main) { vm.openChat(initial.id) { opened.complete(Unit) } }
+            withTimeout(5000) { opened.await() }
+            assertTrue(vm.sentThumbnail(message, ids.first()).isNotEmpty())
+            val stale = runCatching { vm.sentThumbnail(message, ids.first(), oldScope) }.exceptionOrNull()
+            assertEquals(ApiProblem.IMAGE_UNAVAILABLE, (stale as? ApiFailure)?.problem)
+
+            select(vm, ids.take(1))
+            // Compose without entering transport when earlier completed turns already used the six images.
+            withContext(main) { vm.draft(draft); vm.send() }
+            assertEquals(draft, problem(vm, ApiProblem.IMAGE_LIMIT).draft)
+            assertEquals(ids.take(1), vm.imageSelection.selected.value)
+            assertTrue(fixture.posted.isEmpty())
+
+            select(vm, emptyList())
+            // The second validation is the final storage check in the session, after JPEG materialization.
+            fixture.failReplayCheck(2)
+            withContext(main) { vm.draft(draft); vm.send() }
+            assertEquals(draft, problem(vm, ApiProblem.IMAGE_UNAVAILABLE).draft)
+            assertTrue(fixture.posted.isEmpty())
+            ids.forEach { fixture.library.delete(it) }
+            withContext(main) { vm.send() }
+            withTimeout(5000) { vm.chat.first { it.stage == ChatStage.COMPLETED && it.messages.size == 4 } }
+            val messages = fixture.posted.single().getValue("messages").jsonArray
+            assertEquals(7, messages.first().jsonObject.getValue("content").jsonArray.size)
+            assertEquals(JsonPrimitive(draft), messages.last().jsonObject["content"])
+            assertEquals(2, fixture.saved().snapshot.completedExchanges)
+        } finally {
+            viewModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() }
+            Dispatchers.resetMain()
+            main.close()
+        }
+    }
+
     private fun ChatConversation.completeTurn(text: String, ids: List<String> = emptyList()) {
         draft(text)
         checkNotNull(begin(ids))
@@ -197,6 +278,19 @@ class OpenRouterImageProtocolTest {
             MutableStateFlow(RouteSelectionState(RouteSelection(InferenceRoute.OPENROUTER_API_KEY, 8))),
             keys, transport, inferenceAccepted = true,
         )
+
+        fun viewModel(): InferenceViewModel {
+            store.listed = CompletableDeferred()
+            return InferenceViewModel(
+                MutableStateFlow(InferenceAccessState(route = InferenceRoute.OPENROUTER_API_KEY, modeRevision = 8)),
+                InferenceSession({ error("OpenAI credential requested") }, OpenAiProvider(OpenAiHttp())) { false },
+                conversationStore = store, conversationImages = archive, openRouterTextRoute = route,
+            )
+        }
+
+        suspend fun awaitHistoryLoad() { store.listed.await() }
+
+        fun failReplayCheck(after: Int) { store.checksUntilRejection = after }
 
         suspend fun select(selectedModel: PublicModelCandidate = model, candidate: OpenRouterProviderCandidate = provider) {
             keys.load()
@@ -245,7 +339,14 @@ class OpenRouterImageProtocolTest {
         var entry: ConversationEntry? = null
         override suspend fun owner(identityHash: String) = owner
         override suspend fun load(key: ConversationKey) = entry?.takeIf { it.key == key }
-        override suspend fun list(scope: HistoryScope) = emptyList<Nothing>()
+        var checksUntilRejection = 0
+        var listed = CompletableDeferred<Unit>()
+        override suspend fun list(scope: HistoryScope) =
+            listOfNotNull(entry?.takeIf { scope.canView(it.key) }?.summary()).also { listed.complete(Unit) }
+        override suspend fun requireReplayTarget(entry: ConversationEntry) {
+            if (checksUntilRejection > 0 && --checksUntilRejection == 0) throw ConversationStorageException()
+            super.requireReplayTarget(entry)
+        }
         override suspend fun delete(key: ConversationKey, revision: Long) = error("Unused")
         override suspend fun rename(key: ConversationKey, revision: Long, title: String) = error("Unused")
         override suspend fun save(entry: ConversationEntry): ConversationEntry {

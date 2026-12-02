@@ -8,6 +8,8 @@ import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.RouteSelection
 import io.github.grassified.wristprompt.storage.SecureStorageException
 import io.github.grassified.wristprompt.openrouter.OpenRouterTarget
+import io.github.grassified.wristprompt.openrouter.PreparedOpenRouterText
+import io.github.grassified.wristprompt.openrouter.prepareOpenRouterImages
 import io.github.grassified.wristprompt.openrouter.OpenRouterTextRoute
 import io.github.grassified.wristprompt.openrouter.prepareOpenRouterText
 import io.github.grassified.wristprompt.storage.*
@@ -346,7 +348,7 @@ class InferenceViewModel internal constructor(
         cancelOperation()
         if (wasChatBusy) { conversation.fail(null, cancelled = true); publishChat() }
         if (wasChatBusy && accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) persistTerminal()
-        if (wasPreparing) mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED)
+        if (wasPreparing) mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED, openRouter = chat.value.openRouter)
         if (state.value.busy) mutableState.value = state.value.copy(stage = ProofStage.CANCELLED)
     }
     // Input results are accepted only for the context that launched the platform composer.
@@ -544,10 +546,8 @@ class InferenceViewModel internal constructor(
                 if (title == null) {
                     store.delete(key, entry.revision)
                     if (run == epoch && writer?.entry?.key == key) { clearChat(); restoreOnStartup = false }
-                    if (scope.route.openAiMode != null) {
-                        conversationImages?.delete(store, key)
-                        generatedImages?.delete(store, key)
-                    }
+                    conversationImages?.delete(store, key)
+                    if (scope.route.openAiMode != null) generatedImages?.delete(store, key)
                 } else {
                     require(title.isNotBlank() && title.length <= 120)
                     store.rename(key, entry.revision, title)
@@ -573,8 +573,15 @@ class InferenceViewModel internal constructor(
         val access = accounts.value
         if (!route.inferenceAccepted || !route.disclosureAccepted() || routeSwitching.value ||
             operation?.isActive == true || !routeMatches(access) || access != observedAccess ||
-            target.keyGeneration != openRouterHistoryGeneration || !conversation.state.canSend
+            target.keyGeneration != openRouterHistoryGeneration
         ) return
+        val selectedImages = imageSelection.selected.value.toList()
+        val draft = conversation.state.draft
+        if (selectedImages.isNotEmpty() && draft.isBlank()) {
+            mutableChat.value = conversation.state.copy(problem = ApiProblem.IMAGE_TEXT_REQUIRED, openRouter = true)
+            return
+        }
+        if (!conversation.state.canSend) return
         val store = conversationStore ?: return
         val scope = historyScope?.takeIf { it.route == InferenceRoute.OPENROUTER_API_KEY } ?: return
         val binding = OpenRouterReplayBinding(target.candidate.provider.slug)
@@ -584,47 +591,69 @@ class InferenceViewModel internal constructor(
             publishChat()
             return
         }
-        if (imageSelection.selected.value.isNotEmpty() || conversation.configuration.controls.isNotEmpty()) {
-            mutableChat.value = conversation.state.copy(problem = ApiProblem.INVALID_REQUEST, openRouter = true)
+        if (conversation.configuration.controls.isNotEmpty()) {
+            mutableChat.value = conversation.state.copy(problem = ApiProblem.THINKING_UNSUPPORTED, openRouter = true)
             return
         }
-        val request = try {
-            prepareOpenRouterText(target, conversation.preview())
+        val canonical = conversation.preview(selectedImages)
+        val hasImages = ImageInput.hasImages(canonical)
+        val textRequest = try {
+            if (hasImages) null else prepareOpenRouterText(target, canonical)
         } catch (failure: ApiFailure) {
             mutableChat.value = conversation.state.copy(problem = failure.problem, openRouter = true)
             return
         }
         val activeWriter = current ?: ConversationWriter(store, ConversationEntry(
             owner = scope.owner, route = scope.route.name, model = target.model.id,
-            title = conversation.state.draft.take(120).ifBlank { "Chat" }, updated = System.currentTimeMillis(),
+            title = draft.take(120).ifBlank { "Chat" }, updated = System.currentTimeMillis(),
             snapshot = conversation.snapshot(), provider = OpenRouterReplayCodec.PROVIDER,
             replayFormat = OpenRouterReplayCodec.FORMAT, openRouterBinding = binding,
         ))
-        if (conversation.begin() == null) { publishChat(); return }
+        val token = inputRevision
         val run = ++epoch
-        contextModel = target.model.id
+        var began = false
+        fun beginValidated(): Boolean {
+            if (conversation.begin(selectedImages) == null) { publishChat(); return false }
+            began = true
+            contextModel = target.model.id
+            imageSelection.clear()
+            inputRevision++
+            publishChat()
+            onStarted()
+            return true
+        }
         inFlightOpenRouter = run to target
-        publishChat()
-        inputRevision++
-        onStarted()
+        mutableChat.value = conversation.state.copy(stage = ChatStage.STARTING, problem = null, openRouter = true)
+
         launchOperation {
             try {
                 if (run != epoch) return@launchOperation
                 val lease = route.lease(target)
-                if (run != epoch) return@launchOperation
-                val result = session.openRouterText(route, request, lease) { text ->
-                    withContext(Dispatchers.Main.immediate) {
-                        if (run == epoch && route.isCurrent(target)) {
-                            conversation.progress(text)
-                            publishChat()
+                suspend fun transmit(request: PreparedOpenRouterText, archiveToken: String? = null) {
+                    if (run != epoch) return
+                    val result = session.openRouterText(route, request, lease, onDispatch = {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (run != epoch) throw CancellationException()
+                            if (!route.isCurrent(target) || !historyOwnerCurrent(scope))
+                                throw ApiFailure(ApiProblem.STALE_ACCOUNT, requestNotSent = true)
+                            if (inputRevision != token || conversation.state.draft != draft ||
+                                imageSelection.selected.value != selectedImages || !beginValidated()) {
+                                throw CancellationException()
+                            }
+                        }
+                    }) { text ->
+                        withContext(Dispatchers.Main.immediate) {
+                            if (run == epoch && route.isCurrent(target)) {
+                                conversation.progress(text)
+                                publishChat()
+                            }
                         }
                     }
-                }
-                route.requireCurrent(target, lease)
-                currentCoroutineContext().ensureActive()
-                if (run == epoch) {
+                    route.requireCurrent(target, lease)
+                    currentCoroutineContext().ensureActive()
+                    if (run != epoch) return
                     if (!route.isCurrent(target)) throw ApiFailure(ApiProblem.STALE_ACCOUNT)
-                    commitCompleted(run, result, activeWriter, completedOnly = true)
+                    commitCompleted(run, result, activeWriter, completedOnly = true, sentArchiveToken = archiveToken)
                     if (run == epoch) {
                         writer = activeWriter
                         val entry = activeWriter.entry.summary()
@@ -633,8 +662,23 @@ class InferenceViewModel internal constructor(
                         )
                     }
                 }
+                if (textRequest != null) {
+                    transmit(textRequest)
+                } else {
+                    val images = conversationImages ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE, requestNotSent = true)
+                    suspend fun prepareAndTransmit(archiveToken: String?) {
+                        val request = prepareOpenRouterImages(route, target, lease, store, activeWriter.entry, images,
+                            selectedImages, draft, archiveToken)
+                        transmit(request, archiveToken)
+                    }
+                    if (current == null) images.firstSend(store, activeWriter.entry.id, ::prepareAndTransmit)
+                    else prepareAndTransmit(null)
+                }
             } catch (cancelled: CancellationException) {
-                if (run == epoch) { conversation.fail(null, cancelled = true); publishChat() }
+                if (run == epoch) {
+                    if (began) { conversation.fail(null, cancelled = true); publishChat() }
+                    else mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED, openRouter = true)
+                }
                 throw cancelled
             } catch (failure: Exception) {
                 if (run == epoch) {
@@ -644,8 +688,8 @@ class InferenceViewModel internal constructor(
                         is ConversationStorageException -> ApiProblem.CHAT_STORAGE
                         else -> ApiProblem.PROTOCOL
                     }
-                    conversation.fail(problem)
-                    publishChat()
+                    if (began) { conversation.fail(problem); publishChat() }
+                    else mutableChat.value = conversation.state.copy(problem = problem, openRouter = true)
                 }
             } finally {
                 if (inFlightOpenRouter?.first == run) inFlightOpenRouter = null
@@ -655,7 +699,7 @@ class InferenceViewModel internal constructor(
     fun generateImage(onStarted: () -> Unit = {}) = send(true, onStarted)
     private fun ownsAttachment(key: ConversationKey, scope: Long) =
         !cleared && !routeSwitching.value && routeMatches(accounts.value) && scope == sentImageScope.value && accounts.value == observedAccess &&
-            writer?.entry?.key == key && historyScope?.canView(key) == true && key.supportsReplay
+            writer?.entry?.key == key && historyScope?.let { it.canView(key) && historyOwnerCurrent(it) } == true && key.supportsReplay
 
     suspend fun generatedContent(reference: GeneratedAttachment): io.github.grassified.wristprompt.images.ImageContent {
         val (key, scope) = withContext(Dispatchers.Main.immediate) {
@@ -807,7 +851,7 @@ class InferenceViewModel internal constructor(
     }
     private suspend fun commitCompleted(
         run: Long, result: StreamResult, activeWriter: ConversationWriter?,
-        generated: PreparedGeneratedImage? = null, completedOnly: Boolean = false,
+        generated: PreparedGeneratedImage? = null, completedOnly: Boolean = false, sentArchiveToken: String? = null,
     ) {
         // Keep streaming text for in-memory rollback. OpenRouter saves completed display and replay only.
         val beforeCompletion = conversation.snapshot().copy(partial = conversation.state.partial)
@@ -818,7 +862,7 @@ class InferenceViewModel internal constructor(
                 if (completedOnly) snapshot.copy(messages = snapshot.messages.filter { it.status == "COMPLETED" })
                 else snapshot
             }
-            if (generated == null) activeWriter?.write(completed)
+            if (generated == null) activeWriter?.write(completed, sentArchiveToken)
             else withContext(NonCancellable) {
                 checkNotNull(generatedImages).commit(checkNotNull(conversationStore), checkNotNull(activeWriter).entry, generated) {
                     activeWriter.write(completed)
