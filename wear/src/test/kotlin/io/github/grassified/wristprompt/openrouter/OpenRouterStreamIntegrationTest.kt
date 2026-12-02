@@ -56,6 +56,54 @@ class OpenRouterStreamIntegrationTest {
         completed(wire.replace('\n', '\r'), "ok")
     }
 
+    @Test fun loneCrDispatchesImmediatelyAndPreservesPreviewOnInterruption() {
+        val wire = chunk().replace('\n', '\r').encodeToByteArray()
+        for (end in listOf(OpenRouterStreamEnd.NETWORK_INTERRUPTION, OpenRouterStreamEnd.CANCELLED)) {
+            val owner = Job()
+            val stream = stream(owner)
+            assertTrue(stream.feed(wire, 0, wire.lastIndex))
+            assertEquals("", stream.previewText())
+            assertTrue(stream.feed(wire, wire.lastIndex, 1))
+            assertEquals("ok", stream.previewText())
+            if (end == OpenRouterStreamEnd.CANCELLED) owner.cancel()
+            val result = stream.finish(OpenRouterStreamEnd.NETWORK_INTERRUPTION) as OpenRouterStreamResult.Incomplete
+            assertEquals(OpenRouterStreamProblem.valueOf(end.name), result.problem)
+            assertEquals("ok", result.partialText)
+        }
+    }
+
+    @Test fun fragmentedFinalCrLfCountsTowardTheCorrectFrame() {
+        val dataLine = chunk().trimEnd('\n') + "\r\n"
+        val firstComment = ":".padEnd(OPENROUTER_MAX_LINE_BYTES, 'x') + "\r\n"
+
+        fun frame(size: Int): ByteArray {
+            val secondCommentSize = size - dataLine.length - firstComment.length - 3
+            val secondComment = ":".padEnd(secondCommentSize, 'x') + "\r\n"
+            return (firstComment + secondComment + dataLine + "\r").encodeToByteArray()
+        }
+
+        val suffix = (stop() + DONE).encodeToByteArray()
+        val belowLimit = stream()
+        assertTrue(belowLimit.feed(frame(OPENROUTER_MAX_FRAME_BYTES - 1)))
+        assertEquals("ok", belowLimit.previewText())
+        assertTrue(belowLimit.feed("\n".encodeToByteArray()))
+        assertTrue(belowLimit.feed(suffix))
+        assertEquals("ok", (belowLimit.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Completed).text)
+
+        val exactLoneCr = stream()
+        assertTrue(exactLoneCr.feed(frame(OPENROUTER_MAX_FRAME_BYTES)))
+        assertEquals("", exactLoneCr.previewText())
+        assertTrue(exactLoneCr.feed(suffix))
+        assertEquals("ok", (exactLoneCr.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Completed).text)
+
+        val overflow = stream()
+        assertTrue(overflow.feed(frame(OPENROUTER_MAX_FRAME_BYTES)))
+        assertFalse(overflow.feed("\n".encodeToByteArray()))
+        val result = overflow.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Incomplete
+        assertEquals(OpenRouterStreamProblem.FRAME_LIMIT, result.problem)
+        assertEquals("", result.partialText)
+    }
+
     @Test fun documentedSeparateAndCombinedUsageShapes() {
         val usage = """{"total_tokens":8,"prompt_tokens":5,"completion_tokens":3,"cost":0.0001}"""
         completed(chunk() + stop(native = "end_turn") + accounting(usage, native = "end_turn") + DONE, "ok")
@@ -110,6 +158,47 @@ class OpenRouterStreamIntegrationTest {
             OpenRouterStreamProblem.MALFORMED)
         val failed = result(chunk() + structured)
         assertFalse(failed.toString().contains("private provider error"))
+    }
+
+    @Test fun choiceErrorsStayNonReplayableAndNeverAppendTheirDelta() {
+        val error = """{"code":502,"message":"private provider error"}"""
+        fun choiceError(value: String) = envelope(
+            """[{"index":0,"delta":{"content":"ignore"},"finish_reason":"stop","error":$value}]""",
+        )
+        for (prefix in listOf(chunk(), chunk() + stop(), chunk() + stop() + accounting())) {
+            incomplete(prefix + choiceError(error) + DONE, OpenRouterStreamProblem.PROVIDER_ERROR)
+        }
+        incomplete(chunk() + stop() + chunk(delta = "{}", finish = "error") + DONE,
+            OpenRouterStreamProblem.PROVIDER_ERROR)
+        for (malformed in listOf(
+            "null", "true", "[]", "{}", """{"code":"502","message":"private"}""",
+            """{"code":2147483648,"message":"private"}""", """{"code":502,"message":null}""",
+            """{"code":502,"message":"private","metadata":[]}""",
+        )) {
+            incomplete(chunk() + choiceError(malformed) + DONE, OpenRouterStreamProblem.MALFORMED)
+            incomplete(chunk() + chunk(extra = ""","error":$malformed""") + stop() + DONE,
+                OpenRouterStreamProblem.MALFORMED)
+        }
+    }
+
+    @Test fun allDocumentedServerToolCountersRejectActivityAndMalformedValues() {
+        fun withDetails(details: String) =
+            chunk() + stop() + accounting("""{"total_tokens":8,"server_tool_use_details":$details}""") + DONE
+
+        for (key in listOf("tool_calls_requested", "tool_calls_executed", "web_search_requests")) {
+            incomplete(withDetails("""{"$key":1}"""), OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
+            completed(withDetails("""{"$key":0}"""), "ok")
+            completed(withDetails("""{"$key":null}"""), "ok")
+            for (malformed in listOf("-1", "1.5", "\"0\"", "true", "{}", "9223372036854775808")) {
+                incomplete(withDetails("""{"$key":$malformed}"""), OpenRouterStreamProblem.MALFORMED)
+            }
+        }
+        completed(withDetails("{}"), "ok")
+        completed(withDetails("null"), "ok")
+        incomplete(withDetails("[]"), OpenRouterStreamProblem.MALFORMED)
+        incomplete(chunk() + stop() + accounting(
+            """{"total_tokens":8,"deferred_tools_details":{"turns":2,"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}""",
+        ) + DONE, OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
     }
 
     @Test fun transportOutcomesCannotPromoteBufferedTextOrDoneToSuccess() {

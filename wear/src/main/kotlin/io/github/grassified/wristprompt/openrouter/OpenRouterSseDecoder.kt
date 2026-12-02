@@ -16,22 +16,34 @@ internal class OpenRouterSseDecoder {
     private var event: String? = null
     private var hasData = false
     private var firstLine = true
-    private var afterCr = false
+    private enum class CrState { NONE, PENDING_LINE, DISPATCHED_FRAME }
+
+    private var afterCr = CrState.NONE
 
     fun feed(bytes: ByteArray, from: Int, endIndex: Int, checkActive: () -> Unit, onData: (String?, String) -> Unit) {
         for (index in from until endIndex) {
             if (streamSize % 1024 == 0) checkActive()
             if (++streamSize > OPENROUTER_MAX_STREAM_BYTES) streamFailure(OpenRouterStreamProblem.STREAM_LIMIT)
             val byte = bytes[index]
-            if (afterCr) {
-                afterCr = false
+            if (afterCr == CrState.PENDING_LINE) {
                 if (byte == LF) countFrameByte()
                 finishLine(checkActive, onData)
+            }
+            if (afterCr != CrState.NONE) {
+                afterCr = CrState.NONE
                 if (byte == LF) continue
             }
             countFrameByte()
             when (byte) {
-                CR -> afterCr = true
+                CR -> {
+                    // At the limit, wait to learn whether the optional LF would overflow this frame.
+                    afterCr = if (lineSize == 0 && frameSize < OPENROUTER_MAX_FRAME_BYTES) {
+                        finishLine(checkActive, onData)
+                        CrState.DISPATCHED_FRAME
+                    } else {
+                        CrState.PENDING_LINE
+                    }
+                }
                 LF -> finishLine(checkActive, onData)
                 else -> {
                     if (lineSize == line.size) streamFailure(OpenRouterStreamProblem.LINE_LIMIT)
@@ -42,7 +54,7 @@ internal class OpenRouterSseDecoder {
     }
 
     fun end(checkActive: () -> Unit, onData: (String?, String) -> Unit) {
-        if (afterCr) finishLine(checkActive, onData)
+        if (afterCr == CrState.PENDING_LINE) finishLine(checkActive, onData)
         if (frameSize != 0) streamFailure(OpenRouterStreamProblem.INTERRUPTED)
     }
 

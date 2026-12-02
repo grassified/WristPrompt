@@ -113,10 +113,7 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
         }
 
         val chunk = decodeOpenRouterStreamObject(payload)
-        chunk.objectOrNull("error")?.let { error ->
-            if (error.numberOrNull("code") == null || error.textOrNull("message") == null) malformedStream()
-            streamFailure(OpenRouterStreamProblem.PROVIDER_ERROR)
-        }
+        rejectStructuredError(chunk)
         if (!event.isNullOrEmpty() && event != "message") malformedStream()
         if (chunk.keys.any { it !in CHUNK_FIELDS }) streamFailure(OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
         checkIdentity(chunk)
@@ -125,8 +122,10 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
         if (choices.size != 1) streamFailure(OpenRouterStreamProblem.UNSUPPORTED_CHOICE)
         val choice = choices.single() as? JsonObject ?: malformedStream()
         if (choice.numberOrNull("index") != 0L) streamFailure(OpenRouterStreamProblem.UNSUPPORTED_CHOICE)
+        rejectStructuredError(choice)
         if (choice.keys.any { it !in CHOICE_FIELDS }) streamFailure(OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
         val finish = choice.textOrNull("finish_reason")
+        if (finish == "error") streamFailure(OpenRouterStreamProblem.PROVIDER_ERROR)
         val nativeFinish = choice.textOrNull("native_finish_reason")
         val delta = choice.objectOrNull("delta") ?: malformedStream()
         val content = textDelta(delta)
@@ -156,7 +155,6 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
             "length" -> streamFailure(OpenRouterStreamProblem.LENGTH)
             "content_filter" -> streamFailure(OpenRouterStreamProblem.CONTENT_FILTER)
             "tool_calls", "function_call" -> streamFailure(OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
-            "error" -> streamFailure(OpenRouterStreamProblem.PROVIDER_ERROR)
             else -> streamFailure(OpenRouterStreamProblem.INVALID_FINISH)
         }
         if (content != null) {
@@ -211,6 +209,22 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
             return delta.textOrNull("content")
         }
 
+        fun rejectStructuredError(container: JsonObject) {
+            if ("error" !in container) return
+            val error = container.objectOrNull("error") ?: malformedStream()
+            val code = error.numberOrNull("code") ?: malformedStream()
+            if (code !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() || error.textOrNull("message") == null) {
+                malformedStream()
+            }
+            if ("metadata" in error) {
+                val metadata = error.objectOrNull("metadata") ?: malformedStream()
+                if (metadata.textOrNull("error_type") == null ||
+                    ("provider_code" in metadata && metadata.textOrNull("provider_code") == null)
+                ) malformedStream()
+            }
+            streamFailure(OpenRouterStreamProblem.PROVIDER_ERROR)
+        }
+
         fun checkUsage(usage: JsonObject) {
             if ((usage.numberOrNull("total_tokens") ?: -1) < 0) malformedStream()
             for (key in listOf("prompt_tokens", "completion_tokens")) {
@@ -221,11 +235,14 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
                 if (cost == null || !cost.isFinite() || cost < 0) malformedStream()
             }
             usage.objectOrNull("server_tool_use_details")?.let { details ->
-                for (key in listOf("tool_calls_requested", "tool_calls_executed")) {
+                for (key in listOf("tool_calls_requested", "tool_calls_executed", "web_search_requests")) {
                     val count = details.numberOrNull(key) ?: continue
                     if (count < 0) malformedStream()
                     if (count > 0) streamFailure(OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
                 }
+            }
+            if (usage.objectOrNull("deferred_tools_details") != null) {
+                streamFailure(OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
             }
         }
     }

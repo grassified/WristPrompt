@@ -17,13 +17,13 @@ distinguishes HTTP failures from an error received inside an HTTP 200 stream.
 | One content-free, index-0 choice with a `usage` object, repeating `stop` and the prior `native_finish_reason` | OpenRouter's documented separate accounting frame. It may follow the stop once. |
 | One content-free stop choice carrying `usage` in the same chunk | The combined form illustrated in OpenRouter's walkthrough. |
 | `data: [DONE]` | Final marker. G0 still checks the rest of the body and requires a clean EOF before returning success. |
-| Top-level `error: {code, message, metadata?}` in SSE, normally accompanied by choice `finish_reason: "error"` | Provider failure, including before any text. Remote message and metadata never leave the decoder. Pre-stream HTTP errors are signaled by the caller without parsing their body. |
+| Top-level `error: {code, message, metadata?}` in SSE, normally accompanied by choice `finish_reason: "error"` | Provider failure, including before any text. OpenRouter’s general Chat Completions error guide also describes errors inside a choice. G0 handles the same structured error there defensively. A malformed error fails closed. Remote message and metadata never leave the decoder. Pre-stream HTTP errors are signaled by the caller without parsing their body. |
 
 G0 requires identity on success-path chunks even when illustrative snippets omit
 envelope fields. The model must exactly match the caller's expected response model.
 The first chunk fixes the generation ID. A reported provider must remain consistent
 where supplied and is descriptive. The usage payload is bounded and discarded.
-G0 accepts an unambiguous stop and marker without accounting. The documented
+G0 accepts an unambiguous stop and marker without accounting. Missing or null usage and tool counters provide no evidence about tool activity. Positive documented server tool counters and deferred tool accounting block completion. The documented
 OpenRouter accounting shape has one choice. An empty `choices` array fails
 closed. A second ordinary stop, unmatched accounting repeat, extra data or error
 after the marker, missing marker, truncation, content filtering, unknown finish
@@ -34,7 +34,7 @@ produce a completed result.
 
 The decoder takes arbitrary byte slices and checks UTF-8 before interpreting
 complete lines. It handles LF, CRLF, lone CR, an initial BOM, and multiline
-data. SSE IDs and retry fields have no effect. A frame without its terminating
+data. A blank line ending in CR dispatches immediately when the frame can also fit a following LF. At the exact frame limit, the decoder waits to distinguish CR from CRLF. SSE IDs and retry fields have no effect. A frame without its terminating
 blank line cannot dispatch. After `[DONE]`, further data or an unfinished frame
 fails the stream. [SSE framing standard](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)
 
