@@ -97,6 +97,7 @@ class InferenceSession(
         route: OpenRouterTextRoute,
         request: PreparedOpenRouterText,
         lease: OpenRouterKeyLease,
+        onDispatch: suspend () -> Unit = {},
         onProgress: suspend (String) -> Unit,
     ): StreamResult = coroutineScope {
         val owner = currentCoroutineContext().job
@@ -106,7 +107,7 @@ class InferenceSession(
                 route.requireCurrent(request.target, lease)
                 owner.ensureActive()
                 val text = route.transport.stream(request, lease, owner,
-                    validate = { route.requireCurrent(request.target, lease) }, progress = onProgress)
+                    validate = { route.requireCurrent(request.target, lease) }, progress = onProgress, onDispatch = onDispatch)
                 route.requireCurrent(request.target, lease)
                 owner.ensureActive()
                 StreamResult().apply { accept(ResponseEvent.Completed(text)); end() }

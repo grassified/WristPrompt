@@ -55,6 +55,10 @@ private fun openRouterError(problem: ApiProblem): ErrorPresentation = when (prob
     ApiProblem.PERMISSION -> ErrorPresentation("OpenRouter access denied", "Check workspace and provider restrictions.", RecoveryAction.ACCOUNT)
     ApiProblem.NO_MODELS, ApiProblem.STALE_ACCOUNT -> ErrorPresentation("OpenRouter route unavailable",
         "Check your model and provider selection and workspace restrictions.", RecoveryAction.CHOOSE_MODEL)
+    ApiProblem.IMAGES_UNSUPPORTED -> ErrorPresentation("Photos unsupported",
+        "This model and provider cannot send photos. Remove draft photos, or choose a supported model and provider for a new chat.", action = null)
+    ApiProblem.IMAGE_LIMIT -> ErrorPresentation("Photo limit reached",
+        "OpenRouter allows six photos across this message and saved turns. Remove draft photos or start a new chat. If storage is full, delete a saved chat.", action = null)
     ApiProblem.INVALID_REQUEST -> ErrorPresentation("OpenRouter message unavailable",
         "Shorten this message or choose a model with a larger context.")
     else -> errorPresentation(problem)

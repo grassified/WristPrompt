@@ -80,6 +80,7 @@ internal suspend fun prepareOpenRouterImages(
     images: ConversationImages,
     selected: List<String>,
     userText: String,
+    sentArchiveToken: String? = null,
 ): PreparedOpenRouterText {
     // This pair is documented by OpenRouter's GPT-4.1 provider page and OpenAI's vision guide.
     // The Chat Completions endpoint listing does not attest to per-provider image support.
@@ -111,7 +112,7 @@ internal suspend fun prepareOpenRouterImages(
     if (requestPayload(target, textMessages).size > REQUEST_LIMIT) invalidRequest()
 
     // The archive verifies canonical replay, ownership, digests, JPEG decoding and order.
-    val wire = images.prepare(database, entry, selected, input).map { message ->
+    val wire = images.prepare(database, entry, selected, input, sentArchiveToken).map { message ->
         val content = message["content"] as? JsonArray ?: return@map message
         val parts = content.mapIndexed { index, part ->
             if (index == 0) buildJsonObject {
@@ -195,6 +196,7 @@ internal class OpenRouterTextTransport(builder: OkHttpClient.Builder = OkHttpCli
         owner: Job,
         validate: suspend () -> Unit,
         progress: suspend (String) -> Unit,
+        onDispatch: suspend () -> Unit = {},
     ): String = coroutineScope {
         if (!OpenRouterKeyProtocol.validKey(lease.key) || lease.generation != request.target.keyGeneration) invalidRequest()
         val call = client.newCall(Request.Builder().url(CHAT_URL)
@@ -210,6 +212,8 @@ internal class OpenRouterTextTransport(builder: OkHttpClient.Builder = OkHttpCli
             try {
                 request.beforeDispatch()
                 validate()
+                owner.ensureActive()
+                onDispatch()
                 owner.ensureActive()
                 call.execute().use { response ->
                     if (response.code != 200) {

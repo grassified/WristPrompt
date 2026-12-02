@@ -173,6 +173,12 @@ internal fun ComposerScreen(
             }
         }
         if (selectedPhotos.isNotEmpty()) item { ShellText("Selected photos accompany this message when you press Send. Text is required.") }
+        if (chat.openRouter) {
+            val savedPhotos = chat.messages.filter { it.status == ChatMessageStatus.COMPLETED }.sumOf { it.attachments.size }
+            if (savedPhotos > 0 || selectedPhotos.isNotEmpty()) item {
+                ShellText("${savedPhotos + selectedPhotos.size}/${ImageInput.MAX_REQUEST_IMAGES} photos across this message and saved replies.")
+            }
+        }
         if (selectedPhotos.isNotEmpty() && chat.draft.isBlank())
             item { ShellText("Text required. Add a question before Send; your photos stay selected.") }
         photos?.let { library ->

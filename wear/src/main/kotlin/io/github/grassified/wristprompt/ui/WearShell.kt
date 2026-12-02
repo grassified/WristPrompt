@@ -220,7 +220,7 @@ internal fun WearShellContent(
                         }
                     surface == Surface.CHAT -> ChatScreen(proof, state, ui, navigation, supplementalGuidance, presentationMetrics)
                     surface == Surface.COMPOSER -> ComposerScreen(proof, state, ui, navigation,
-                        interruptedInput, inputUnavailable, write, photos.takeUnless { catalogRoute })
+                        interruptedInput, inputUnavailable, write, photos.takeUnless { catalogRoute && textRoute?.inferenceAccepted != true })
                     surface == Surface.IMAGES && photos != null -> ImagesScreen(photos, proof, navigation)
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
@@ -236,7 +236,7 @@ internal fun WearShellContent(
                                 item { ShellText("Menu", heading = true) }
                                 action("New Chat", onClick = interaction::newChat)
                                 action("Chats") { proof.refreshHistory(); navigation.open(Surface.HISTORY) }
-                                photos.takeUnless { catalogRoute }?.let { library ->
+                                photos.takeUnless { catalogRoute && textRoute?.inferenceAccepted != true }?.let { library ->
                                     action("Photos") { if (library.begin(proof)) navigation.open(Surface.IMAGES) }
                                 }
                                 action("Account & Connection") { navigation.open(Surface.CONNECTION) }
@@ -400,8 +400,8 @@ private fun PrimaryControl(
     var disclosure by remember(surface) { mutableStateOf(false) }
     if (disclosure && textRoute != null) {
         AlertDialog(visible = true, onDismissRequest = { disclosure = false },
-            title = { Text("OpenRouter text chat") },
-            text = { Text("OpenRouter and your chosen provider may process your prompt and chat history. " +
+            title = { Text("OpenRouter chat") },
+            text = { Text("OpenRouter and your chosen provider may process your prompt, photos and chat history. " +
                 "OpenRouter chooses the endpoint. Deployment and region can vary. " +
                 "Shared capacity charges OpenRouter credits. BYOK can charge your upstream account and is outside this mode. " +
                 "Data-collection restrictions allow some retention. Stop cancels this watch’s request. Upstream work and charges can continue.") }) {

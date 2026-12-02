@@ -71,6 +71,13 @@ interface ConversationStore {
     suspend fun generatedFilesForRecovery(id: String, owner: String): Set<String>?
     /** Check a live revision or a fresh UUID before creating or materializing a file reservation. */
     suspend fun requireReplayTarget(entry: ConversationEntry)
+
+    // A first image send has no conversation row until its completed exchange is saved.
+    suspend fun reserveSentArchive(entry: ConversationEntry, token: String): Unit = throw ConversationStorageException()
+    suspend fun saveWithSentArchive(entry: ConversationEntry, token: String): ConversationEntry = throw ConversationStorageException()
+    suspend fun sentArchiveReservations(): List<Pair<String, String>> = emptyList()
+    suspend fun revokeSentArchive(id: String, token: String): Boolean = false
+    suspend fun forgetRevokedSentArchive(id: String, token: String) = Unit
 }
 
 /** The routes and codec understood by the original OpenAI history writer. */
