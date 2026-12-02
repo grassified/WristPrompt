@@ -1,6 +1,7 @@
 package io.github.grassified.wristprompt.storage
 
 import io.github.grassified.wristprompt.auth.CredentialMode
+import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.bridge.SafeDiagnostics
 import io.github.grassified.wristprompt.openai.ConversationSnapshot
 import kotlinx.serialization.json.*
@@ -13,7 +14,7 @@ data class ConversationKey(
     val id: String, val owner: String, val route: String, val model: String,
     val provider: String?, val replayFormat: String?,
 ) {
-    val supportsReplay get() = OpenAiHistory.supports(this)
+    val supportsReplay get() = OpenAiHistory.supports(this) || OpenRouterReplayCodec.supports(this)
     fun validate() {
         require(UUID.fromString(id).toString() == id && UUID.fromString(owner).toString() == owner)
         require(route.length in 1..256 && model.length in 1..256)
@@ -22,11 +23,19 @@ data class ConversationKey(
     override fun toString() = SafeDiagnostics.REDACTED
 }
 
-data class HistoryScope(val owner: String, val mode: CredentialMode) {
+data class HistoryScope(val owner: String, val route: InferenceRoute) {
+    constructor(owner: String, mode: CredentialMode) : this(owner, InferenceRoute.openAi(mode))
+    val mode get() = checkNotNull(route.openAiMode)
+
     fun canView(key: ConversationKey) = key.owner == owner && key.provider != null && key.replayFormat != null &&
-        (key.route == mode.name || key.route !in OpenAiHistory.routes)
+        if (route == InferenceRoute.OPENROUTER_API_KEY) {
+            key.route == route.name && key.provider == OpenRouterReplayCodec.PROVIDER
+        } else {
+            key.provider != OpenRouterReplayCodec.PROVIDER &&
+                (key.route == route.name || (key.route !in OpenAiHistory.routes && key.route != OpenRouterReplayCodec.route))
+        }
     fun canContinue(key: ConversationKey, model: String) =
-        key.owner == owner && key.route == mode.name && key.model == model && key.supportsReplay
+        canView(key) && key.route == route.name && key.model == model && key.supportsReplay
     override fun toString() = SafeDiagnostics.REDACTED
 }
 
@@ -35,6 +44,7 @@ data class ConversationEntry(
     val title: String, val updated: Long, val revision: Long = 0, val snapshot: ConversationSnapshot,
     val provider: String? = OpenAiHistory.PROVIDER, val replayFormat: String? = OpenAiHistory.REPLAY_FORMAT,
     val replayAvailable: Boolean = true,
+    val openRouterBinding: OpenRouterReplayBinding? = null,
 ) {
     val key get() = ConversationKey(id, owner, route, model, provider, replayFormat)
     fun summary() = ConversationSummary(key, title, updated, revision)
@@ -80,7 +90,12 @@ object ConversationCodec {
         entry.key.validate()
         require(entry.key.supportsReplay && entry.replayAvailable)
         validateSummary(entry.summary())
-        entry.snapshot.validate()
+        if (OpenRouterReplayCodec.supports(entry.key)) {
+            OpenRouterReplayCodec.validate(entry.key, entry.snapshot, requireNotNull(entry.openRouterBinding))
+        } else {
+            require(entry.openRouterBinding == null)
+            entry.snapshot.validate()
+        }
     }
     internal fun validateSummary(summary: ConversationSummary) {
         require(summary.title.isNotBlank() && summary.title.length <= 120)
@@ -89,7 +104,8 @@ object ConversationCodec {
     fun encode(entry: ConversationEntry): Pair<String, String> {
         validate(entry)
         val body = json.encodeToString(ConversationSnapshot.serializer(), entry.snapshot.copy(replay = emptyList()))
-        val replay = JsonArray(entry.snapshot.replay).toString()
+        val replay = if (OpenRouterReplayCodec.supports(entry.key)) OpenRouterReplayCodec.encode(entry)
+            else JsonArray(entry.snapshot.replay).toString()
         require(body.encodeToByteArray().size + replay.encodeToByteArray().size <= MAX_ENTRY_BYTES)
         return body to replay
     }
@@ -109,6 +125,15 @@ object ConversationCodec {
         requireBoundedDepth(replay)
         return display.copy(replay = Json.parseToJsonElement(replay).jsonArray.map { it.jsonObject }).also { it.validateReplay() }
     }
+    internal fun decodeOpenRouterReplay(key: ConversationKey, display: ConversationSnapshot,
+        replay: String): Pair<ConversationSnapshot, OpenRouterReplayBinding> {
+        require(replay.encodeToByteArray().size <= ConversationSnapshot.MAX_REPLAY_BYTES)
+        requireBoundedDepth(replay)
+        val document = Json.parseToJsonElement(replay).jsonObject
+        require(document.toString() == replay)
+        return OpenRouterReplayCodec.decode(key, display, document)
+    }
+
     private fun requireBoundedDepth(source: String) {
         var depth = 0; var quoted = false; var escaped = false
         source.forEach { c ->

@@ -57,7 +57,7 @@ internal class OpenRouterPublicCatalog(builder: OkHttpClient.Builder = OkHttpCli
             .addQueryParameter("limit", PAGE_SIZE.toString())
             .addQueryParameter("offset", offset.toString())
             .build()
-        return http.read(url, ::parsePublicCatalogPage)
+        return http.read(url, parse = ::parsePublicCatalogPage)
     }
 
     private companion object {

@@ -183,3 +183,13 @@ to the linked contracts: [Quickstart](https://developers.openai.com/siwc/quickst
 [token reference](https://developers.openai.com/siwc/token-sharing-open-source/token-reference),
 and [credential transfer](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms).
 These establish protocol behavior, not proof that the Android bridge has worked.
+
+## v0.2.0 OpenRouter text acceptance
+
+Choose a concrete model and one upstream provider in the Wear model picker.
+OpenRouter chooses an eligible endpoint under the selected provider. Enforce
+fixed request privacy and routing, isolated credentials and billing, one
+attempt per explicit Send, actual HTTP Stop, completed-only history and explicit
+compatible continuation. Use deterministic offline fixtures for development.
+Require live ordinary-key acceptance for production OpenRouter Send. See
+[the text routing policy](docs/V0_2_0_OPENROUTER_TEXT.md).

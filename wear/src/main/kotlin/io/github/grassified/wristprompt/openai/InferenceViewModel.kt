@@ -7,6 +7,9 @@ import io.github.grassified.wristprompt.auth.CredentialMode
 import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.RouteSelection
 import io.github.grassified.wristprompt.storage.SecureStorageException
+import io.github.grassified.wristprompt.openrouter.OpenRouterTarget
+import io.github.grassified.wristprompt.openrouter.OpenRouterTextRoute
+import io.github.grassified.wristprompt.openrouter.prepareOpenRouterText
 import io.github.grassified.wristprompt.storage.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -31,7 +34,7 @@ data class ProofState(
     override fun toString() = io.github.grassified.wristprompt.bridge.SafeDiagnostics.REDACTED
 }
 
-class InferenceViewModel(
+class InferenceViewModel internal constructor(
     private val accounts: StateFlow<InferenceAccessState>,
     private val session: InferenceSession,
     private val selectedModel: suspend (CredentialLease) -> String? = { null },
@@ -42,6 +45,7 @@ class InferenceViewModel(
     private val conversationImages: ConversationImages? = null,
     private val generatedImages: GeneratedImages? = null,
     private val routes: ActiveRouteRepository? = null,
+    internal val openRouterTextRoute: OpenRouterTextRoute? = null,
 ) : ViewModel() {
     val routeSelection = routes?.state
     private val mutableRouteSwitching = MutableStateFlow(false)
@@ -72,21 +76,65 @@ class InferenceViewModel(
     private val mutableHistory = MutableStateFlow(ConversationHistory())
     val history = mutableHistory.asStateFlow()
     private var restoreOnStartup = true
+    private var openRouterHistoryGeneration: Long? = null
+    private var inFlightOpenRouterTarget: OpenRouterTarget? = null
+    private val openRouterAccess = openRouterTextRoute?.keyState?.map { key ->
+        key.generation.takeIf { key.configured && !key.storageError }
+    } ?: flowOf(null)
     init {
         routes?.let { viewModelScope.launch { it.load() } }
         viewModelScope.launch {
-            accounts.distinctUntilChanged { old, next -> old == next }.collect { account ->
+            combine(accounts, openRouterAccess) { account, keyGeneration ->
+                account to keyGeneration.takeIf { account.route == InferenceRoute.OPENROUTER_API_KEY }
+            }.distinctUntilChanged().collectLatest { (account, keyGeneration) ->
                 val retainDraft = sameContextWithRouteStorageError(account)
                 observedAccess = account
                 cancelOperation()
                 prepared = null
                 historyScope = null
+                openRouterHistoryGeneration = null
                 catalogScope = null
                 mutableHistory.value = ConversationHistory()
                 if (!retainDraft) clearChat()
                 mutableState.value = ProofState(problem = account.problem, mode = account.mode, modeRevision = account.modeRevision)
                 if (account.usable) loadModels()
+                else if (keyGeneration != null && routeMatches(account)) loadOpenRouterHistory(account, keyGeneration)
             }
+        }
+        openRouterTextRoute?.let { route ->
+            viewModelScope.launch {
+                route.target.collect { selected ->
+                    if (accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) return@collect
+                    val running = inFlightOpenRouterTarget
+                    if (running != null && running !== selected && completionOwner == null) stop()
+                    val entry = writer?.entry ?: return@collect
+                    if (entry.route == OpenRouterReplayCodec.route && !conversation.state.busy &&
+                        !canContinueOpenRouter(entry, route.availableTarget())
+                    ) {
+                        conversation.readOnly(readOnlyReason(entry, false))
+                        publishChat()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun loadOpenRouterHistory(access: InferenceAccessState, generation: Long) {
+        val route = openRouterTextRoute ?: return
+        val store = conversationStore ?: return
+        val run = epoch
+        try {
+            val identity = route.ownerIdentity() ?: return
+            val owner = store.owner(identity)
+            if (run != epoch || accounts.value != access || !routeMatches(access) ||
+                route.keyState.value.generation != generation
+            ) return
+            openRouterHistoryGeneration = generation
+            resolveHistory(HistoryScope(owner, InferenceRoute.OPENROUTER_API_KEY), run)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (run == epoch) mutableHistory.value = ConversationHistory(error = "Saved OpenRouter chats could not be loaded.")
         }
     }
     internal fun switchRoute(
@@ -297,13 +345,14 @@ class InferenceViewModel(
         if (!wasChatBusy && !wasPreparing && !state.value.busy) return
         cancelOperation()
         if (wasChatBusy) { conversation.fail(null, cancelled = true); publishChat() }
-        if (wasChatBusy) persistTerminal()
+        if (wasChatBusy && accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) persistTerminal()
         if (wasPreparing) mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED)
         if (state.value.busy) mutableState.value = state.value.copy(stage = ProofStage.CANCELLED)
     }
     // Input results are accepted only for the context that launched the platform composer.
     fun inputToken(): Long? = inputRevision.takeIf { !cleared && !routeSwitching.value &&
         routeMatches(accounts.value) &&
+        (accounts.value.route != InferenceRoute.OPENROUTER_API_KEY || openRouterTextRoute?.inferenceAccepted == true) &&
         accounts.value == observedAccess && !state.value.busy && !chat.value.busy && chat.value.readOnlyReason == null }
     fun draft(text: String, token: Long = inputRevision) {
         if (inputToken() != token) return
@@ -368,14 +417,24 @@ class InferenceViewModel(
         catalog != null && compatible(catalog) && model != null && catalog.models.any { it.slug == model } &&
             entry.replayAvailable && catalogScope?.canContinue(entry.key, model) == true
 
+    private fun canContinueOpenRouter(entry: ConversationEntry, target: OpenRouterTarget?): Boolean =
+        target != null && openRouterTextRoute?.inferenceAccepted == true &&
+            historyScope?.canContinue(entry.key, target.model.id) == true && entry.replayAvailable &&
+            entry.openRouterBinding == OpenRouterReplayBinding(target.candidate.provider.slug)
+
     private fun readOnlyReason(entry: ConversationEntry, canContinue: Boolean): String? = when {
         canContinue -> null
         !entry.replayAvailable || !entry.key.supportsReplay -> "Read-only chat. Its saved replay is unavailable."
+        entry.route == OpenRouterReplayCodec.route ->
+            "Read-only chat. Select its original model and provider, then reopen it to continue."
         else -> "Read-only chat. Select its original model and reopen it to continue."
     }
 
     private fun restoreEntry(entry: ConversationEntry, catalog: PreparedCatalog?, model: String?) {
-        conversation.restore(entry.snapshot, readOnlyReason(entry, canContinue(entry, catalog, model)), entry.replayAvailable)
+        val mayContinue = if (entry.route == OpenRouterReplayCodec.route)
+            canContinueOpenRouter(entry, openRouterTextRoute?.availableTarget())
+        else canContinue(entry, catalog, model)
+        conversation.restore(entry.snapshot, readOnlyReason(entry, mayContinue), entry.replayAvailable)
         publishChat()
     }
 
@@ -383,7 +442,9 @@ class InferenceViewModel(
         val store = conversationStore ?: return
         writer?.awaitIdle()
         val entries = store.list(scope).filter { scope.canView(it.key) }
-        if (run != epoch || accounts.value != observedAccess || !routeMatches(accounts.value)) return
+        if (run != epoch || accounts.value != observedAccess || !routeMatches(accounts.value) ||
+            !historyOwnerCurrent(scope)
+        ) return
         historyScope = scope
         mutableHistory.value = ConversationHistory(entries)
         if (restoreOnStartup) {
@@ -393,7 +454,9 @@ class InferenceViewModel(
                 if (run == epoch) mutableHistory.value = history.value.copy(error = "Saved chat could not be opened.")
                 null
             }
-            if (run != epoch || historyScope != scope || accounts.value != observedAccess) return
+            if (run != epoch || historyScope != scope || accounts.value != observedAccess ||
+                !routeMatches(accounts.value) || !historyOwnerCurrent(scope)
+            ) return
             if (latest != null) {
                 mutableSentImageScope.value++
                 writer = ConversationWriter(store, latest)
@@ -407,7 +470,7 @@ class InferenceViewModel(
         if (routeSwitching.value || chat.value.busy || operation?.isActive == true) {
             mutableHistory.value = history.value.copy(error = "Finish or stop the current operation first."); return
         }
-        val scope = historyScope ?: return
+        val scope = historyScope?.takeIf(::historyOwnerCurrent) ?: return
         val run = epoch
         mutableHistory.value = history.value.copy(loading = true, error = null)
         launchOperation {
@@ -415,6 +478,11 @@ class InferenceViewModel(
             catch (_: Exception) { if (run == epoch) mutableHistory.value = history.value.copy(loading = false, error = "Chats could not be loaded. Saved data has not been reset.") }
         }
     }
+    private fun historyOwnerCurrent(scope: HistoryScope): Boolean =
+        scope.route != InferenceRoute.OPENROUTER_API_KEY || openRouterTextRoute?.keyState?.value?.let {
+            it.configured && !it.storageError && it.generation == openRouterHistoryGeneration
+        } == true
+
     private fun visibleKey(id: String, scope: HistoryScope): ConversationKey? =
         (writer?.entry?.key?.takeIf { it.id == id }
             ?: history.value.entries.firstOrNull { it.id == id }?.key)?.takeIf(scope::canView)
@@ -423,7 +491,7 @@ class InferenceViewModel(
         if (!routeMatches(accounts.value) || accounts.value != observedAccess) return
         if (routeSwitching.value || chat.value.busy || operation?.isActive == true || cleared) return
         val store = conversationStore ?: return
-        val scope = historyScope ?: return
+        val scope = historyScope?.takeIf(::historyOwnerCurrent) ?: return
         val key = visibleKey(id, scope) ?: return
         val run = ++epoch
         inputRevision++; restoreOnStartup = false
@@ -432,7 +500,9 @@ class InferenceViewModel(
             try {
                 writer?.awaitIdle()
                 val entry = store.load(key) ?: throw ConversationStorageException()
-                if (run != epoch || historyScope != scope || accounts.value != observedAccess) return@launchOperation
+                if (run != epoch || historyScope != scope || accounts.value != observedAccess ||
+                    !routeMatches(accounts.value) || !historyOwnerCurrent(scope)
+                ) return@launchOperation
                 imageSelection.clear()
                 mutableSentImageScope.value++
                 val current = prepared?.takeIf(::compatible)
@@ -451,7 +521,7 @@ class InferenceViewModel(
         if (!routeMatches(accounts.value) || accounts.value != observedAccess) return
         if (routeSwitching.value || chat.value.busy || operation?.isActive == true || cleared) return
         val store = conversationStore ?: return
-        val scope = historyScope ?: return
+        val scope = historyScope?.takeIf(::historyOwnerCurrent) ?: return
         val key = visibleKey(id, scope) ?: return
         val run = ++epoch
         mutableHistory.value = history.value.copy(loading = true, error = null)
@@ -459,11 +529,16 @@ class InferenceViewModel(
             try {
                 writer?.awaitIdle()
                 val entry = store.load(key) ?: throw ConversationStorageException()
-                if (run != epoch || historyScope != scope || accounts.value != observedAccess) return@launchOperation
+                if (run != epoch || historyScope != scope || accounts.value != observedAccess ||
+                    !routeMatches(accounts.value) || !historyOwnerCurrent(scope)
+                ) return@launchOperation
                 if (title == null) {
                     store.delete(key, entry.revision)
                     if (run == epoch && writer?.entry?.key == key) { clearChat(); restoreOnStartup = false }
-                    conversationImages?.delete(store, key); generatedImages?.delete(store, key)
+                    if (scope.route.openAiMode != null) {
+                        conversationImages?.delete(store, key)
+                        generatedImages?.delete(store, key)
+                    }
                 } else {
                     require(title.isNotBlank() && title.length <= 120)
                     store.rename(key, entry.revision, title)
@@ -475,7 +550,99 @@ class InferenceViewModel(
                     else "Name could not be saved. Use a non-empty name up to 120 characters, or try again.") }
         }
     }
-    fun send(onStarted: () -> Unit = {}) = send(false, onStarted)
+    fun send(onStarted: () -> Unit = {}) {
+        if (accounts.value.route == InferenceRoute.OPENROUTER_API_KEY) sendOpenRouter(onStarted)
+        else send(false, onStarted)
+    }
+
+    private fun sendOpenRouter(onStarted: () -> Unit) {
+        val route = openRouterTextRoute ?: return
+        val target = route.availableTarget() ?: run {
+            mutableChat.value = conversation.state.copy(problem = ApiProblem.NO_MODELS, openRouter = true)
+            return
+        }
+        val access = accounts.value
+        if (!route.inferenceAccepted || !route.disclosureAccepted() || routeSwitching.value ||
+            operation?.isActive == true || !routeMatches(access) || access != observedAccess ||
+            target.keyGeneration != openRouterHistoryGeneration || !conversation.state.canSend
+        ) return
+        val store = conversationStore ?: return
+        val scope = historyScope?.takeIf { it.route == InferenceRoute.OPENROUTER_API_KEY } ?: return
+        val binding = OpenRouterReplayBinding(target.candidate.provider.slug)
+        val current = writer
+        if (current != null && !canContinueOpenRouter(current.entry, target)) {
+            conversation.readOnly(readOnlyReason(current.entry, false))
+            publishChat()
+            return
+        }
+        if (imageSelection.selected.value.isNotEmpty() || conversation.configuration.controls.isNotEmpty()) {
+            mutableChat.value = conversation.state.copy(problem = ApiProblem.INVALID_REQUEST, openRouter = true)
+            return
+        }
+        val request = try {
+            prepareOpenRouterText(target, conversation.preview())
+        } catch (failure: ApiFailure) {
+            mutableChat.value = conversation.state.copy(problem = failure.problem, openRouter = true)
+            return
+        }
+        val activeWriter = current ?: ConversationWriter(store, ConversationEntry(
+            owner = scope.owner, route = scope.route.name, model = target.model.id,
+            title = conversation.state.draft.take(120), updated = System.currentTimeMillis(),
+            snapshot = conversation.snapshot(), provider = OpenRouterReplayCodec.PROVIDER,
+            replayFormat = OpenRouterReplayCodec.FORMAT, openRouterBinding = binding,
+        ))
+        if (conversation.begin() == null) { publishChat(); return }
+        val run = ++epoch
+        contextModel = target.model.id
+        inFlightOpenRouterTarget = target
+        publishChat()
+        inputRevision++
+        onStarted()
+        launchOperation {
+            try {
+                if (run != epoch) return@launchOperation
+                val lease = route.lease(target)
+                if (run != epoch) return@launchOperation
+                val result = session.openRouterText(route, request, lease) { text ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (run == epoch && route.isCurrent(target)) {
+                            conversation.progress(text)
+                            publishChat()
+                        }
+                    }
+                }
+                route.requireCurrent(target, lease)
+                currentCoroutineContext().ensureActive()
+                if (run == epoch) {
+                    if (!route.isCurrent(target)) throw ApiFailure(ApiProblem.STALE_ACCOUNT)
+                    commitCompleted(run, result, activeWriter, completedOnly = true)
+                    if (run == epoch) {
+                        writer = activeWriter
+                        val entry = activeWriter.entry.summary()
+                        mutableHistory.value = ConversationHistory(
+                            listOf(entry) + history.value.entries.filter { it.id != entry.id },
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (run == epoch) { conversation.fail(null, cancelled = true); publishChat() }
+                throw cancelled
+            } catch (failure: Exception) {
+                if (run == epoch) {
+                    val problem = when (failure) {
+                        is ApiFailure -> failure.problem
+                        is SecureStorageException -> ApiProblem.STORAGE
+                        is ConversationStorageException -> ApiProblem.CHAT_STORAGE
+                        else -> ApiProblem.PROTOCOL
+                    }
+                    conversation.fail(problem)
+                    publishChat()
+                }
+            } finally {
+                if (inFlightOpenRouterTarget === target) inFlightOpenRouterTarget = null
+            }
+        }
+    }
     fun generateImage(onStarted: () -> Unit = {}) = send(true, onStarted)
     private fun ownsAttachment(key: ConversationKey, scope: Long) =
         !cleared && !routeSwitching.value && routeMatches(accounts.value) && scope == sentImageScope.value && accounts.value == observedAccess &&
@@ -607,25 +774,7 @@ class InferenceViewModel(
                 if (generated != null) session.validate(catalog)
                 currentCoroutineContext().ensureActive()
                 if (!compatible(catalog)) throw ApiFailure(ApiProblem.STALE_ACCOUNT)
-                if (run == epoch) {
-                    // Keep visible streaming text for in-memory rollback only; busy durable snapshots omit it.
-                    val beforeCompletion = conversation.snapshot().copy(partial = conversation.state.partial)
-                    // Linearization point: validated canonical completion on Main, without suspension.
-                    conversation.complete(result, generated?.reference)
-                    completionOwner = run
-                    try {
-                        val completed = conversation.snapshot()
-                        if (generated == null) activeWriter?.write(completed)
-                        else withContext(NonCancellable) {
-                            checkNotNull(generatedImages).commit(checkNotNull(conversationStore), checkNotNull(activeWriter).entry, generated) { activeWriter.write(completed) }
-                        }
-                    }
-                    catch (failure: Exception) {
-                        if (run == epoch) { conversation.restore(beforeCompletion); conversation.fail(ApiProblem.CHAT_STORAGE); publishChat() }
-                        throw failure
-                    } finally { if (completionOwner == run) completionOwner = null }
-                    if (run == epoch) publishChat()
-                }
+                if (run == epoch) commitCompleted(run, result, activeWriter, generated)
             } catch (cancelled: CancellationException) {
                 if (run == epoch && began) { conversation.fail(null, cancelled = true); publishChat(); persistTerminal() }
                 throw cancelled
@@ -647,15 +796,47 @@ class InferenceViewModel(
             }
         }
     }
+    private suspend fun commitCompleted(
+        run: Long, result: StreamResult, activeWriter: ConversationWriter?,
+        generated: PreparedGeneratedImage? = null, completedOnly: Boolean = false,
+    ) {
+        // Keep streaming text for in-memory rollback. OpenRouter saves completed display and replay only.
+        val beforeCompletion = conversation.snapshot().copy(partial = conversation.state.partial)
+        conversation.complete(result, generated?.reference)
+        completionOwner = run
+        try {
+            val completed = conversation.snapshot().let { snapshot ->
+                if (completedOnly) snapshot.copy(messages = snapshot.messages.filter { it.status == "COMPLETED" })
+                else snapshot
+            }
+            if (generated == null) activeWriter?.write(completed)
+            else withContext(NonCancellable) {
+                checkNotNull(generatedImages).commit(checkNotNull(conversationStore), checkNotNull(activeWriter).entry, generated) {
+                    activeWriter.write(completed)
+                }
+            }
+        } catch (failure: Exception) {
+            if (run == epoch) {
+                conversation.restore(beforeCompletion)
+                conversation.fail(ApiProblem.CHAT_STORAGE)
+                publishChat()
+            }
+            throw failure
+        } finally {
+            if (completionOwner == run) completionOwner = null
+        }
+        if (run == epoch) publishChat()
+    }
+
     // The StateFlow may change before its collector runs. Never dispatch against that old snapshot.
     private fun compatible(catalog: PreparedCatalog): Boolean = accounts.value.let { access ->
-        access.usable && routeMatches(access) && access.client == catalog.credential.clientId &&
+        access.usable && (routes == null || access.route == InferenceRoute.openAi(access.mode)) &&
+            routeMatches(access) && access.client == catalog.credential.clientId &&
             access.generation == catalog.credential.generation && access.mode == catalog.credential.mode &&
             access.modeRevision == catalog.credential.modeRevision
     }
     private fun routeMatches(access: InferenceAccessState): Boolean =
-        routes == null || (access.route == InferenceRoute.openAi(access.mode) &&
-            routes.state.value.availableSelection == RouteSelection(InferenceRoute.openAi(access.mode), access.modeRevision))
+        routes == null || access.route?.let { routes.state.value.availableSelection == RouteSelection(it, access.modeRevision) } == true
 
     private fun cancelled(run: Long) {
         if (run == epoch && state.value.busy) mutableState.value = state.value.copy(stage = ProofStage.CANCELLED)
@@ -670,7 +851,9 @@ class InferenceViewModel(
             mutableState.value = ProofState(stage = ProofStage.FAILED, problem = problem, mode = state.value.mode, modeRevision = state.value.modeRevision)
         }
     }
-    private fun publishChat() { mutableChat.value = conversation.state }
+    private fun publishChat() {
+        mutableChat.value = conversation.state.copy(openRouter = observedAccess.route == InferenceRoute.OPENROUTER_API_KEY)
+    }
     private fun clearChat() {
         mutableSentImageScope.value++
         imageSelection.clear()
@@ -693,7 +876,11 @@ class InferenceViewModel(
         cleared = true
         cancelOperation()
         inputRevision++
-        if (conversation.state.busy) { conversation.fail(null, cancelled = true); publishChat(); persistTerminal() }
+        if (conversation.state.busy) {
+            conversation.fail(null, cancelled = true)
+            publishChat()
+            if (accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) persistTerminal()
+        }
         else if (chat.value.busy) mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED)
         if (state.value.busy) mutableState.value = state.value.copy(stage = ProofStage.CANCELLED)
     }

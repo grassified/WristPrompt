@@ -1,6 +1,6 @@
-# Provider architecture proposal for v0.2.0
+# Provider architecture for v0.2.0
 
-Planning only, audited against v0.1.2/main on 2026-11-07. See the
+The source map was originally audited against v0.1.2/main on 2026-11-07. The OpenRouter text routing policy was revised on 2026-12-02. See the
 [release roadmap](ROADMAP_v0.2.0.md) for the release cut, draft PRs and physical
 acceptance. Recheck each official contract before changing authentication,
 inference, routing or dependencies.
@@ -160,33 +160,24 @@ guaranteed tokenizer counts. [Endpoint metadata](https://openrouter.ai/docs/api/
 
 ### Upstream routing, privacy and billing
 
-Use `POST /api/v1/chat/completions` with one exact model ID and the owner's
-explicitly selected eligible upstream slug. Use a one-entry `provider.only`
-plus `allow_fallbacks=false`, `require_parameters=true` and
-`data_collection="deny"`. Validate exact endpoint matching and reject ambiguous
-base slugs that fan out across regions or variants. Prove the restriction
-with current docs and live route evidence before enabling it. If an endpoint
-cannot be pinned exactly, exclude it from v0.2.0. Disallow auto/alias routers,
-fallback model lists, routing plugins and presets that can silently vary
-model, recipients or capability. A missing match produces an actionable error
-and never broadens the constraints. OpenRouter's default upstream failover and
-unsupported-parameter behavior are why these flags are explicit.
-[Provider routing](https://openrouter.ai/docs/guides/routing/provider-selection) ·
-[Model fallbacks](https://openrouter.ai/docs/guides/routing/model-fallbacks)
+Use `POST /api/v1/chat/completions` with one exact concrete model and one
+explicitly selected registry-backed base provider slug. OpenRouter chooses the
+eligible endpoint. A base slug can cover different deployments, regions,
+quantizations and tiers. Exact pinning is a future option. F2a's earlier
+verification limits are preserved in its historical record.
 
-The app never retries inference or changes app provider, model, account or
-billing route automatically. OpenRouter is the billing service for this route.
-The selected upstream processes prompt, eligible prior turns and attached
-images. Before first Send disclose both parties, routing restrictions, possible
-charges and relevant account privacy/logging choices. `data_collection="deny"`
-filters upstream training eligibility, while retention and OpenRouter handling
-have separate policies. Honor stricter account constraints. Keep a single
-documented policy in v0.2.0 and no automatic privacy relaxation. Defer a
-per-request ZDR control until endpoint/account behavior is validated. OpenRouter may apply its own safety and logging policies, and ZDR can allow
-safety-retention exceptions. Keep the disclosure specific to the verified
-service and endpoint settings.
-[Provider logging](https://openrouter.ai/docs/guides/privacy/provider-logging) ·
-[ZDR and safety retention](https://openrouter.ai/docs/guides/features/zdr)
+Use a one-entry `provider.only` plus `allow_fallbacks=false`,
+`require_parameters=true` and `data_collection="deny"`. Keep the model,
+provider, billing and privacy restrictions on every request. Omit fallback
+models, presets and router aliases. Disable documented overridable plugin
+defaults and gate unsupported workspace settings.
+
+The initial acceptance scope uses a standard workspace with OpenRouter-managed
+billing. Upstream BYOK can charge the provider account. Private deployments,
+locked plugin settings, and upstream BYOK require separate acceptance. Request
+routing policy filters eligibility. Privacy, upstream retention and OpenRouter
+observability still depend on the account, provider and policies. See
+[the text routing contract](V0_2_0_OPENROUTER_TEXT.md).
 
 ### Streaming, images and restoration
 
@@ -268,7 +259,7 @@ inference after setup, including the phone-absent smoke test.
 | --- | --- | --- |
 | Credentials cross route/peer or appear in logs | Critical. Separate aliases/records, fixed hosts and headers, provider-bound peer/request, redacted DTOs, isolated revision and no redirects. | Negative bridge/transport tests with synthetic marker keys. Physical setup/relaunch with intended accounts. |
 | Wrong-account history, orphan attachments or failed migration | Critical. Preserve scopes and IDs, transactional upgrade, owned file refs, replay format validation and forward recovery. | Realistic disposable v1 upgrade fixtures, read-only invalid replay, missing files, restart, full-disk, delete/commit races. |
-| Unexpected upstream, model or bill | High. One exact model and eligible endpoint, no fallback, required parameters, explicit routing/billing copy and no automatic retry. | Contract fixtures, observed live endpoint, account limits and synthetic no-route/credit/error results. |
+| Unexpected upstream, model or bill | High. One exact model and one provider scope, no fallback, required parameters, explicit routing/billing copy and no automatic retry. | Contract fixtures, observed live provider restriction, account limits and synthetic no-route/credit/error results. |
 | Release signed with wrong identity or gated workflow publishes early | Critical. Verify the installed and approved cert, keep secrets protected, and do owner acceptance on a privately signed candidate before enabling publication. | Same-certificate in-place upgrade, exact-main CI and immutable tag, separately verified signed assets. |
 | Native load, memory, jank or battery regression | High. Keep renderer budgets, supported ABI set and independent Stop. Record exact prebuilt provenance and test ARM64 on real hardware. | Emulator and static verification separately, physical sustained use, large font and fallback measurements. |
 | Sensitive text/images retained or leaked | High. Explicit disclosure, no automatic uploads, local scope/retention, endpoint training filter, safe metadata and redacted evidence. | Review provider/endpoint policies and account settings before release; fixture no-dispatch and log checks; owner disclosure review. |

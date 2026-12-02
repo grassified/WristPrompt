@@ -66,6 +66,7 @@ class SqliteConversationStore(context: Context) : ConversationStore {
             val existing = exists(db, entry.id)
             if (existing) {
                 val current = requireLiveReplay(db, entry.key, entry.revision)
+                require(entry.openRouterBinding == current.openRouterBinding)
                 require(entry.snapshot.replay.take(current.snapshot.replay.size) == current.snapshot.replay)
             } else require(entry.revision == 0L)
             if (!existing) db.rawQuery("SELECT COUNT(*) FROM conversations", null).use { it.moveToFirst(); require(it.getInt(0) < 10_000) }
@@ -112,12 +113,15 @@ class SqliteConversationStore(context: Context) : ConversationStore {
             if (!cursor.moveToFirst()) return@use null
             val display = ConversationCodec.decodeDisplay(checkNotNull(cursor.getString(3)))
             val replay = cursor.getString(4)?.let {
-                try { ConversationCodec.decodeReplay(display, it) }
+                try {
+                    if (OpenRouterReplayCodec.supports(key)) ConversationCodec.decodeOpenRouterReplay(key, display, it)
+                    else ConversationCodec.decodeReplay(display, it) to null
+                }
                 catch (_: IllegalArgumentException) { null }
                 catch (_: IllegalStateException) { null }
             }
             ConversationEntry(key.id, key.owner, key.route, key.model, cursor.getString(0), cursor.getLong(1),
-                cursor.getLong(2), replay ?: display, key.provider, key.replayFormat, replay != null)
+                cursor.getLong(2), replay?.first ?: display, key.provider, key.replayFormat, replay != null, replay?.second)
                 .also { ConversationCodec.validateSummary(it.summary()) }
         }
     }
@@ -127,8 +131,10 @@ class SqliteConversationStore(context: Context) : ConversationStore {
     override suspend fun list(scope: HistoryScope): List<ConversationSummary> = access { db ->
         db.rawQuery("SELECT $KEY_COLUMNS,substr(title,1,121),updated,revision FROM conversations " +
             "WHERE owner=? AND deleted=0 AND provider IS NOT NULL AND replay_format IS NOT NULL " +
-            "AND (route=? OR NOT ($LEGACY_ROUTE)) ORDER BY updated DESC,id LIMIT 100",
-            arrayOf(scope.owner, scope.mode.name, *OpenAiHistory.routes.toTypedArray())).use { c ->
+            "AND (route=? OR (?='1' AND route<>? AND provider<>? AND NOT ($LEGACY_ROUTE))) " +
+            "ORDER BY updated DESC,id LIMIT 100",
+            arrayOf(scope.owner, scope.route.name, if (scope.route.openAiMode != null) "1" else "0",
+                OpenRouterReplayCodec.route, OpenRouterReplayCodec.PROVIDER, *OpenAiHistory.routes.toTypedArray())).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val key = c.key()
@@ -153,7 +159,7 @@ class SqliteConversationStore(context: Context) : ConversationStore {
         ConversationCodec.validate(entry)
         if (exists(db, entry.id)) {
             val current = requireLiveReplay(db, entry.key, entry.revision)
-            require(current.snapshot.replay == entry.snapshot.replay)
+            require(current.openRouterBinding == entry.openRouterBinding && current.snapshot.replay == entry.snapshot.replay)
         } else {
             require(entry.revision == 0L && entry.snapshot.replay.isEmpty())
             require(ownerExists(db, entry.owner))

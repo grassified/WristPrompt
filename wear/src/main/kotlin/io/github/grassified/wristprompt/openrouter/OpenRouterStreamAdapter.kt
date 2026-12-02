@@ -36,7 +36,12 @@ internal fun malformedStream(): Nothing = streamFailure(OpenRouterStreamProblem.
  * Serialized by the caller, which supplies the existing session Job and owns the transport.
  * A rejected feed asks the caller to stop reading. Only finish(EOF) can return completed text.
  */
-internal class OpenRouterStreamAdapter(private val expectedModel: String, private val owner: Job) {
+internal class OpenRouterStreamAdapter(
+    private val expectedModel: String,
+    private val owner: Job,
+    private val expectedProviders: Set<String> = emptySet(),
+    private val requireSharedBilling: Boolean = false,
+) {
     init {
         require(expectedModel.validIdentity() && expectedModel.none(Char::isWhitespace))
     }
@@ -130,7 +135,15 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
         val delta = choice.objectOrNull("delta") ?: malformedStream()
         val content = textDelta(delta)
         val usage = chunk.objectOrNull("usage")
-        if (usage != null) checkUsage(usage)
+        if (usage != null) {
+            checkUsage(usage)
+            if (requireSharedBilling) {
+                val byok = usage["is_byok"]
+                if (byok != null && byok != JsonNull && byok != JsonPrimitive(false)) {
+                    streamFailure(OpenRouterStreamProblem.INVALID_IDENTITY)
+                }
+            }
+        }
 
         when (phase) {
             Phase.TEXT -> acceptText(content, finish, nativeFinish, usage != null)
@@ -173,7 +186,9 @@ internal class OpenRouterStreamAdapter(private val expectedModel: String, privat
         val provider = chunk.textOrNull("provider")
         if (model != expectedModel || id == null || !id.validIdentity() || id.any(Char::isWhitespace) ||
             (responseId != null && responseId != id) ||
-            (provider != null && (!provider.validIdentity() || (reportedProvider != null && provider != reportedProvider)))
+            (provider != null && (!provider.validIdentity() ||
+                (expectedProviders.isNotEmpty() && provider !in expectedProviders) ||
+                (reportedProvider != null && provider != reportedProvider)))
         ) streamFailure(OpenRouterStreamProblem.INVALID_IDENTITY)
         responseId = id
         if (provider != null) reportedProvider = provider

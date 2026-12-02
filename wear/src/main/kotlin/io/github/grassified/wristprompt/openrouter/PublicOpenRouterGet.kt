@@ -1,5 +1,7 @@
 package io.github.grassified.wristprompt.openrouter
 
+import io.github.grassified.wristprompt.auth.OpenRouterKeyLease
+import io.github.grassified.wristprompt.auth.OpenRouterKeyProtocol
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -31,10 +33,13 @@ internal class PublicOpenRouterGet(builder: OkHttpClient.Builder) {
         }
         .build()
 
-    suspend fun <T> read(url: HttpUrl, parse: (ByteArray) -> T): T {
+    suspend fun <T> read(url: HttpUrl, lease: OpenRouterKeyLease? = null, parse: (ByteArray) -> T): T {
+        check(url.scheme == "https" && url.host == "openrouter.ai" && url.port == 443)
+        if (lease != null && !OpenRouterKeyProtocol.validKey(lease.key)) fail(CatalogProblem.ACCESS_DENIED)
         val request = Request.Builder().url(url).get().header("Accept", "application/json")
             // Never decompress unsolicited compressed input, including transparent OkHttp gzip.
             .header("Accept-Encoding", "identity")
+            .apply { if (lease != null) header("Authorization", "Bearer ${lease.key}") }
             .build()
         val reply = suspendCancellableCoroutine<Result<T>> { continuation ->
             val call = client.newCall(request)

@@ -126,3 +126,13 @@ See [D7_D_IMAGE_INPUT.md](D7_D_IMAGE_INPUT.md) and
 Current acceptance and known limits: [D7_G_ACCEPTANCE.md](D7_G_ACCEPTANCE.md).
 Protocol and security ownership: [specification](../PROJECT_SPEC.md),
 [decisions](../DECISIONS.md) and [testing](TESTING.md).
+
+## OpenRouter text route
+
+The watch uses an encrypted OpenRouter key and the selected concrete model and
+base provider. Catalog data describes candidates. The encrypted credential's
+local identity scopes the existing SQLite v2 history. A separately versioned
+replay document binds completed messages to their original model, provider,
+billing policy and routing policy. The existing inference session owns the
+request Job and Stop, and the existing chat lifecycle owns durable completion.
+[Text routing and live acceptance](V0_2_0_OPENROUTER_TEXT.md)

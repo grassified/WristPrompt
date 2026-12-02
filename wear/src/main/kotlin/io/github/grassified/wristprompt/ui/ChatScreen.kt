@@ -138,6 +138,8 @@ private fun ModelAffordance(ui: ShellPresentation, navigation: ShellNavigationVi
         label = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("${ui.model} ▾", style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+                if (ui.billing == "OpenRouter API key") Text(ui.billingNote,
+                    style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
                 if (showBilling) BillingText(ui)
             }
         })
@@ -211,8 +213,9 @@ internal fun ComposerScreen(
         val generationSupported = state.models.firstOrNull { it.slug == state.selectedSlug }?.let {
             it.imageGeneration != null && it.imageGeneration == OpenAiGeneration.capability(it.slug, state.mode)
         } == true
-        if (!generationSupported) item { ShellText("Image generation unavailable for this route/model. Requires a reviewed OpenAI API model.") }
-        else {
+        if (ui.billing != "OpenRouter API key" && !generationSupported) {
+            item { ShellText("Image generation unavailable for this route/model. Requires a reviewed OpenAI API model.") }
+        } else if (generationSupported) {
             item { ShellText("Generate a new image from this text. Uses separate OpenAI API billing. Input photos are not supported.") }
             action("Generate image", chat.canSend && !state.busy && selectedPhotos.isEmpty()) {
                 proof.generateImage { navigation.open(Surface.CHAT) }

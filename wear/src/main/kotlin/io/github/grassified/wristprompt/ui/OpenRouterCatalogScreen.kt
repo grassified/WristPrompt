@@ -22,6 +22,7 @@ import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.Text
 import io.github.grassified.wristprompt.openrouter.CatalogProblem
 import io.github.grassified.wristprompt.openrouter.OpenRouterCatalogViewModel
+import io.github.grassified.wristprompt.openrouter.OpenRouterProviders
 import io.github.grassified.wristprompt.openrouter.PublicCatalogResult
 import io.github.grassified.wristprompt.openrouter.PublicModelCandidate
 import io.github.grassified.wristprompt.openrouter.VISIBLE_MODEL_LIMIT
@@ -30,6 +31,7 @@ import io.github.grassified.wristprompt.openrouter.matchingCandidates
 @Composable
 internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
+    val selection = model.textSelection?.collectAsStateWithLifecycle()?.value
     DisposableEffect(model) {
         model.enter()
         onDispose { model.leave() }
@@ -46,13 +48,13 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
     }
     val details = state.details
     val endpoints = state.endpoints
-    val detailsBack = if (endpoints == null) model::closeDetails else model::closeEndpoints
+    val detailsBack = if (endpoints != null) model::closeEndpoints else model::closeDetails
     BackHandler(enabled = details != null, onBack = detailsBack)
     val results = (state.result as? PublicCatalogResult.Loaded)?.candidates
     val matches = remember(results, state.query) { matchingCandidates(results.orEmpty(), state.query) }
     val listScroll = remember(state.query) { TransformingLazyColumnState() }
     val detailsScroll = remember(details?.id) { TransformingLazyColumnState() }
-    key(details?.id, endpoints != null) {
+    key(details?.id, endpoints != null, state.providerPicker) {
         val scroll = when {
             endpoints != null -> remember { TransformingLazyColumnState() }
             details != null -> detailsScroll
@@ -62,15 +64,38 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
             action("Back", onClick = if (details == null) back else detailsBack)
             if (details != null && endpoints != null) {
                 endpointItems(details.id, endpoints, model::loadEndpoints)
+            } else if (details != null && state.providerPicker) {
+                item { ShellText("Choose provider", heading = true) }
+                item { ShellText(details.name) }
+                paragraphs("OpenRouter chooses an eligible endpoint within the provider you select.")
+                when (val result = state.providers) {
+                    null -> item { ShellText("Loading providers…") }
+                    is OpenRouterProviders.Failed -> {
+                        paragraphs(if (result.problem == CatalogProblem.ACCESS_DENIED)
+                            "Set up or check your OpenRouter key and workspace access."
+                            else result.problem.message())
+                        action("Retry providers", onClick = model::openProviders)
+                    }
+                    is OpenRouterProviders.Loaded -> {
+                        if (result.providers.isEmpty()) paragraphs("No compatible provider was found. Choose another model.")
+                        for (candidate in result.providers) {
+                            val selected = selection?.model?.id == details.id && selection.candidate == candidate
+                            action(if (selected) "${candidate.provider.name} · Selected" else candidate.provider.name) {
+                                if (model.selectProvider(candidate.provider.slug)) back()
+                            }
+                        }
+                    }
+                }
+                action("Model details", onClick = model::closeProviders)
+                if (state.providers is OpenRouterProviders.Loaded)
+                    action("Endpoint details", onClick = model::inspectProviderEndpoints)
             } else if (details != null) {
                 val selected = state.selectedId == details.id
-                candidateDetails(details, selected, { model.selectCandidate(details.id) }, model::openEndpoints)
+                candidateDetails(details, selected, { model.selectCandidate(details.id) }, model::openEndpoints,
+                    model.integratesProviders, model::openProviders)
             } else {
-                item { ShellText("Public model candidates", heading = true) }
-                item { ShellText("Account eligibility unverified. OpenRouter chat is disabled.") }
-                if (state.selectedId != null && results == null) {
-                    paragraphs("Selection unverified · ${state.selectedId}")
-                }
+                item { ShellText("Choose model", heading = true) }
+                if (state.selectedId != null && results == null) paragraphs("Checking current selection…")
                 when {
                     state.loading -> item { ShellText("Loading catalog…") }
                     state.result is PublicCatalogResult.Failed -> {
@@ -96,10 +121,8 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
                             paragraphs("Search · ${state.query}")
                             action("Clear search") { model.search("", model.searchToken()) }
                         }
-                        action("Refresh catalog", onClick = model::refresh)
                         state.selectedId?.let { id ->
-                            if (results.none { it.id == id }) paragraphs("Selected candidate unavailable · $id")
-                            else paragraphs("Selected candidate · $id")
+                            if (results.none { it.id == id }) paragraphs("Selected model is unavailable. Choose another model.")
                         }
                         when {
                             results.isEmpty() -> item { ShellText("The public catalog is empty.") }
@@ -110,13 +133,14 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
                         for (candidate in matches.take(VISIBLE_MODEL_LIMIT)) {
                             item(key = candidate.id) {
                                 Button(
-                                    onClick = { model.showModel(candidate.id) },
+                                    onClick = { model.chooseModel(candidate.id) },
                                     modifier = Modifier.fillMaxWidth(),
                                     label = { Text(candidate.name, maxLines = 3) },
-                                    secondaryLabel = { Text(if (candidate.id == state.selectedId) "Selected" else candidate.canonicalSlug, maxLines = 2) },
+                                    secondaryLabel = if (candidate.id == state.selectedId) { { Text("Selected") } } else null,
                                 )
                             }
                         }
+                        action("Refresh catalog", onClick = model::refresh)
                     }
                     state.onOpenRouter -> action("Load catalog", onClick = model::refresh)
                 }
@@ -130,19 +154,23 @@ private fun ShellListScope.candidateDetails(
     selected: Boolean,
     select: () -> Unit,
     inspectEndpoints: () -> Unit,
+    integrated: Boolean,
+    chooseProvider: () -> Unit,
 ) {
     paragraphs(candidate.name)
     paragraphs("Canonical slug · ${candidate.canonicalSlug}")
     if (candidate.id != candidate.canonicalSlug) paragraphs("Model ID · ${candidate.id}")
-    item { ShellText("Public candidate", heading = true) }
-    action(if (selected) "Candidate selected" else "Select candidate", enabled = !selected, onClick = select)
-    if (selected) action("Endpoint metadata", onClick = inspectEndpoints)
+    if (integrated) action("Choose provider", onClick = chooseProvider)
+    else {
+        action(if (selected) "Candidate selected" else "Select candidate", enabled = !selected, onClick = select)
+        if (selected) action("Endpoint metadata", onClick = inspectEndpoints)
+    }
     paragraphs("Input · ${candidate.inputModalities.label()}")
     paragraphs("Output · ${candidate.outputModalities.label()}")
     paragraphs("Catalog context · ${candidate.contextTokens.tokens()}")
     paragraphs("Top provider output limit · ${candidate.topProviderCompletionTokens.tokens()}")
     paragraphs("Reported parameters · ${candidate.supportedParameters.label()}")
-    item { ShellText("Upstream eligibility unverified. Chat is disabled.") }
+    item { ShellText("Account eligibility is determined when OpenRouter routes a request.") }
 }
 
 internal fun Int?.tokens() = this?.let { "%,d tokens".format(it) } ?: "Unknown"

@@ -37,6 +37,7 @@ import io.github.grassified.wristprompt.bridge.WatchAuthState
 import io.github.grassified.wristprompt.openai.*
 import io.github.grassified.wristprompt.openrouter.OpenRouterCatalogViewModel
 import io.github.grassified.wristprompt.openrouter.OpenRouterPublicCatalog
+import io.github.grassified.wristprompt.openrouter.OpenRouterMetadata
 
 @Composable
 internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewModel, proof: InferenceViewModel) {
@@ -67,7 +68,8 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
     val catalog: OpenRouterCatalogViewModel = viewModel(factory = viewModelFactory {
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
-            OpenRouterCatalogViewModel(app.routes.state, app.openRouterKeys.state, OpenRouterPublicCatalog())
+            OpenRouterCatalogViewModel(app.routes.state, app.openRouterKeys.state, OpenRouterPublicCatalog(),
+                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata())
         }
     })
     WearShellContent(accounts, bridge, key, setup, changing, proof,
@@ -95,7 +97,7 @@ internal fun WearShellContent(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appVersion = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-    val state by proof.state.collectAsStateWithLifecycle()
+    val nativeState by proof.state.collectAsStateWithLifecycle()
     // Only the low-frequency busy boundary belongs to the shell. Transcript text is read in ChatScreen.
     val busySource = remember(proof) { proof.chat.map { it.busy }.distinctUntilChanged() to proof.chat.value.busy }
     val chatBusy by busySource.first.collectAsStateWithLifecycle(initialValue = busySource.second)
@@ -131,6 +133,11 @@ internal fun WearShellContent(
     )
     val activeMode = selectorState.selection?.route?.openAiMode
     val catalogRoute = selectorState.availableSelection?.route == InferenceRoute.OPENROUTER_API_KEY
+    val textRoute = proof.openRouterTextRoute
+    val routerSelection = textRoute?.target?.collectAsStateWithLifecycle()?.value
+    val routerKey = textRoute?.keyState?.collectAsStateWithLifecycle()?.value
+    val target = routerSelection?.takeIf { textRoute.isCurrent(it) }
+    val state = if (catalogRoute) nativeState.copy(selectedSlug = target?.model?.id) else nativeState
     val routeContextReady = routeState == null || routeState.selection?.let {
         state.modeRevision == it.revision && (activeMode == null || state.mode == activeMode)
     } == true
@@ -154,7 +161,24 @@ internal fun WearShellContent(
         }
     }
     val connectionChanging = changing || selecting
-    val ui = shellPresentation(accounts, key, state, bridge, connectionChanging, routeState)
+    val baseUi = shellPresentation(accounts, key, state, bridge, connectionChanging, routeState)
+    val ui = if (catalogRoute && textRoute != null) {
+        val ready = textRoute.inferenceAccepted && target != null && !connectionChanging && routeContextReady
+        val status = when {
+            routerKey?.configured != true -> "Set up an OpenRouter key."
+            !textRoute.inferenceAccepted -> "OpenRouter Send requires live account acceptance."
+            target == null -> "Choose an OpenRouter model and provider."
+            else -> "Ready"
+        }
+        val recovery = when {
+            routerKey?.configured != true -> ErrorPresentation(status, action = RecoveryAction.ACCOUNT)
+            target == null -> ErrorPresentation(status, action = RecoveryAction.CHOOSE_MODEL)
+            !ready -> ErrorPresentation(status, action = null)
+            else -> null
+        }
+        baseUi.copy(model = target?.model?.name ?: "Choose model", status = status, recovery = recovery,
+            proofAvailable = ready, billingNote = target?.candidate?.provider?.name ?: "Provider not selected")
+    } else baseUi
     val messages = (ApiProblem.entries.map(::problemText) + listOf(
         R.string.setup_storage_error, R.string.signout_confirmed, R.string.signout_unconfirmed,
         R.string.authorization_failed, R.string.authorization_expired, R.string.proof_cancelled,
@@ -196,11 +220,11 @@ internal fun WearShellContent(
                         }
                     surface == Surface.CHAT -> ChatScreen(proof, state, ui, navigation, supplementalGuidance, presentationMetrics)
                     surface == Surface.COMPOSER -> ComposerScreen(proof, state, ui, navigation,
-                        interruptedInput, inputUnavailable, write, photos)
+                        interruptedInput, inputUnavailable, write, photos.takeUnless { catalogRoute })
                     surface == Surface.IMAGES && photos != null -> ImagesScreen(photos, proof, navigation)
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
-                    surface == Surface.OPENROUTER_CATALOG && catalogRoute && openRouterCatalog != null ->
+                    surface in setOf(Surface.MODELS, Surface.OPENROUTER_CATALOG) && catalogRoute && openRouterCatalog != null ->
                         OpenRouterCatalogScreen(openRouterCatalog, back)
                     else -> ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, surface)) {
                         action("Back", onClick = back)
@@ -212,7 +236,7 @@ internal fun WearShellContent(
                                 item { ShellText("Menu", heading = true) }
                                 action("New Chat", onClick = interaction::newChat)
                                 action("Chats") { proof.refreshHistory(); navigation.open(Surface.HISTORY) }
-                                photos?.let { library ->
+                                photos.takeUnless { catalogRoute }?.let { library ->
                                     action("Photos") { if (library.begin(proof)) navigation.open(Surface.IMAGES) }
                                 }
                                 action("Account & Connection") { navigation.open(Surface.CONNECTION) }
@@ -276,9 +300,8 @@ internal fun WearShellContent(
                             }
                             Surface.CONNECTION -> {
                                 if (catalogRoute && openRouterCatalog != null) {
-                                    action("Browse OpenRouter models", enabled = !selecting &&
-                                        (openRouterState?.generation != null || openRouterState?.storageError == true)) {
-                                        navigation.open(Surface.OPENROUTER_CATALOG)
+                                    action("Choose model", enabled = !selecting && !chatBusy) {
+                                        navigation.open(Surface.MODELS)
                                     }
                                 }
                                 connectionItems(ui, accounts, key, setup, connectionChanging, actions, proof,
@@ -356,6 +379,9 @@ private fun PrimaryControl(
     ui: ShellPresentation, proof: InferenceViewModel, interaction: ShellInteraction, navigation: ShellNavigationViewModel,
 ) {
     val action = primaryAction(surface, state.busy || chatBusy, welcome) ?: return
+    val textRoute = proof.openRouterTextRoute?.takeIf { ui.billing == "OpenRouter API key" }
+    if (textRoute?.inferenceAccepted == false && action != PrimaryAction.STOP && ui.recovery?.action == null) return
+    if (textRoute?.inferenceAccepted == false && action == PrimaryAction.SEND) return
     val recoverySource = remember(proof) { proof.chat.map { if (it.limitReached) RecoveryAction.NEW_CHAT else chatError(it)?.action }.distinctUntilChanged() to chatError(proof.chat.value)?.action }
     val chatRecovery by recoverySource.first.collectAsStateWithLifecycle(initialValue = recoverySource.second)
     val readOnlySource = remember(proof) {
@@ -371,6 +397,18 @@ private fun PrimaryControl(
         val ready by sendSource.first.collectAsStateWithLifecycle(initialValue = sendSource.second)
         ready && ui.proofAvailable && state.selectedSlug != null
     } else true
+    var disclosure by remember(surface) { mutableStateOf(false) }
+    if (disclosure && textRoute != null) {
+        AlertDialog(visible = true, onDismissRequest = { disclosure = false },
+            title = { Text("OpenRouter text chat") },
+            text = { Text("OpenRouter and your chosen provider may process your prompt and chat history. " +
+                "OpenRouter chooses the endpoint. Deployment and region can vary. " +
+                "Shared capacity charges OpenRouter credits. BYOK can charge your upstream account and is outside this mode. " +
+                "Data-collection restrictions allow some retention. Stop cancels this watch’s request. Upstream work and charges can continue.") }) {
+            item { Button(onClick = { textRoute.acceptDisclosure(); disclosure = false },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Review message") }) }
+        }
+    }
     if (action == PrimaryAction.SEND) Text(
         if (ui.billing == "ChatGPT plan") "OpenAI · ChatGPT plan" else billingDisclosure(ui.billing),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
@@ -389,7 +427,9 @@ private fun PrimaryControl(
             { performRecovery(recovery, proof, navigation) }
         } else when (action) {
             PrimaryAction.ASK -> interaction::ask
-            PrimaryAction.SEND -> interaction::send
+            PrimaryAction.SEND -> {
+                { if (textRoute != null && !textRoute.disclosureAccepted()) disclosure = true else interaction.send() }
+            }
             PrimaryAction.STOP -> interaction::stop
         }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = { Text(recovery?.primaryLabel(largeFont) ?: action.label) })
@@ -461,6 +501,7 @@ private fun performRecovery(action: RecoveryAction, proof: InferenceViewModel, n
         RecoveryAction.DIAGNOSTICS -> navigation.open(Surface.DETAILS)
         RecoveryAction.NEW_CHAT -> { proof.newChat(); navigation.open(Surface.CHAT) }
         RecoveryAction.ASK -> navigation.open(Surface.COMPOSER)
+        RecoveryAction.CHOOSE_MODEL -> navigation.open(Surface.MODELS)
     }
 }
 

@@ -14,6 +14,7 @@ data class ChatState(
     val stage: ChatStage = ChatStage.EMPTY, val partial: String = "",
     val problem: ApiProblem? = null, val limitReached: Boolean = false,
     val readOnlyReason: String? = null,
+    val openRouter: Boolean = false,
 ) {
     val busy get() = stage == ChatStage.STARTING || stage == ChatStage.RECEIVING
     val canSend get() = !busy && readOnlyReason == null && !limitReached && draft.isNotBlank() && draft.length <= ChatConversation.MAX_PROMPT_CHARS
