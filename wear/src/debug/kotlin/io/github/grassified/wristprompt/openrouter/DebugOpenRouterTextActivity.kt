@@ -9,7 +9,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.datastore.preferences.preferencesDataStore
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.grassified.wristprompt.auth.ActiveRouteRepository
 import io.github.grassified.wristprompt.auth.ApiKeyState
 import io.github.grassified.wristprompt.auth.CredentialMode
@@ -76,37 +80,25 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val context = applicationContext
         val mode = intent.getStringExtra("fixture")
-        val routes = ActiveRouteRepository(applicationContext.fixtureRouteStore) { CredentialMode.CHATGPT_PLAN }
-        val keys = OpenRouterKeyRepository(fixtureSecretRecord())
-        val client = { OkHttpClient.Builder().addInterceptor { chain -> fixtureNetwork(chain, mode) } }
-        val text = OpenRouterTextRoute(routes.state, keys, OpenRouterTextTransport(client()), inferenceAccepted = true)
-        val access = MutableStateFlow(InferenceAccessState(route = null))
-        val storage = SqliteConversationStore(FixtureDatabaseContext(applicationContext))
-        val viewModels = androidx.lifecycle.ViewModelProvider(this, androidx.lifecycle.viewmodel.viewModelFactory {
-            addInitializer(InferenceViewModel::class) {
+        val fixture = ViewModelProvider(this, viewModelFactory {
+            initializer { FixtureOwner(context, mode) }
+        })[FixtureOwner::class.java]
+        val viewModels = ViewModelProvider(this, viewModelFactory {
+            initializer {
                 val blocked = OkHttpClient.Builder().addInterceptor { throw IOException("Unexpected OpenAI request") }.build()
-                InferenceViewModel(access, InferenceSession({ error("Unexpected OpenAI credential") },
-                    OpenAiProvider(OpenAiHttp(blocked))) { false }, conversationStore = storage,
-                    routes = routes, openRouterTextRoute = text)
+                InferenceViewModel(fixture.access, InferenceSession({ error("Unexpected OpenAI credential") },
+                    OpenAiProvider(OpenAiHttp(blocked))) { false }, conversationStore = fixture.storage,
+                    routes = fixture.routes, openRouterTextRoute = fixture.text)
             }
-            addInitializer(OpenRouterCatalogViewModel::class) {
-                OpenRouterCatalogViewModel(routes.state, keys.state, OpenRouterPublicCatalog(client()),
-                    textRoute = text, providerDiscovery = OpenRouterMetadata(client()))
+            initializer {
+                OpenRouterCatalogViewModel(fixture.routes.state, fixture.keys.state, OpenRouterPublicCatalog(fixture.client()),
+                    textRoute = fixture.text, providerDiscovery = OpenRouterMetadata(fixture.client()))
             }
         })
         proof = viewModels[InferenceViewModel::class.java]
         val models = viewModels[OpenRouterCatalogViewModel::class.java]
-        lifecycleScope.launch {
-            keys.load()
-            routes.load()
-            if (routes.current().route != InferenceRoute.OPENROUTER_API_KEY)
-                routes.select(InferenceRoute.OPENROUTER_API_KEY)
-            routes.state.collect { selection ->
-                val current = selection.availableSelection
-                access.value = InferenceAccessState(route = current?.route, modeRevision = current?.revision ?: 0)
-            }
-        }
         setContent {
             WristPromptTheme {
                 WearShellContent(WatchAccountState(), WatchAuthState.IDLE, ApiKeyState(), KeySetupStatus.IDLE,
@@ -115,62 +107,26 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
         }
     }
 
-    private fun fixtureNetwork(chain: Interceptor.Chain, mode: String?): Response {
-        val request = chain.request()
-        check(request.url.host == "openrouter.ai" && request.url.isHttps)
-        val path = request.url.encodedPath
-        check(request.header("Authorization") == if (path == "/api/v1/models") null else "Bearer $FIXTURE_KEY")
-        val json = when (path) {
-            "/api/v1/models" -> """
-                {"data":[{"id":"$FIXTURE_MODEL","canonical_slug":"$FIXTURE_MODEL","name":"Alder Text Fixture",
-                 "architecture":{"input_modalities":["text"],"output_modalities":["text"]}}],
-                 "total_count":1,"links":{"next":null}}
-                """
-            "/api/v1/providers" -> """{"data":[{"name":"$FIXTURE_PROVIDER_NAME","slug":"$FIXTURE_PROVIDER"}]}"""
-            "/api/v1/models/$FIXTURE_MODEL/endpoints" -> """
-                {"data":{"id":"$FIXTURE_MODEL","endpoints":[
-                {"provider_name":"$FIXTURE_PROVIDER_NAME","tag":"untrusted-tag","context_length":8192,
-                "max_completion_tokens":512,"supported_parameters":["max_tokens"]}]}}
-                """
-            "/api/v1/chat/completions" -> {
-                check(request.method == "POST")
-                val kind = if (mode == "error") 404 else 200
-                return fixtureResponse(request, kind, syntheticBody(chain, mode))
-            }
-            else -> error("Fixture URL unrecognized")
-        }
-        check(request.method == "GET")
-        return fixtureResponse(request, 200, body("application/json", Buffer().writeUtf8(json)))
-    }
+    private class FixtureOwner(context: Context, private val mode: String?) : ViewModel() {
+        val routes = ActiveRouteRepository(context.fixtureRouteStore) { CredentialMode.CHATGPT_PLAN }
+        val keys = OpenRouterKeyRepository(fixtureSecretRecord())
+        fun client() = OkHttpClient.Builder().addInterceptor { chain -> fixtureNetwork(chain, mode) }
+        val text = OpenRouterTextRoute(routes.state, keys, OpenRouterTextTransport(client()), inferenceAccepted = true)
+        val access = MutableStateFlow(InferenceAccessState(route = null))
+        val storage = SqliteConversationStore(FixtureDatabaseContext(context))
 
-    private fun syntheticBody(chain: Interceptor.Chain, mode: String?): ResponseBody {
-        val source = object : Source {
-            private var next = 0
-            override fun timeout() = Timeout.NONE
-            override fun close() = Unit
-            override fun read(sink: Buffer, byteCount: Long): Long {
-                val text = when (next++) {
-                    0 -> fixtureChunk("""{"content":"Alder verification"}""")
-                    1 -> {
-                        repeat(if (mode == "slow") 180 else 4) {
-                            if (chain.call().isCanceled()) throw IOException("Synthetic request stopped")
-                            Thread.sleep(50)
-                        }
-                        fixtureChunk("""{"content":" reply."}""", "\"stop\"") + "data: [DONE]\n\n"
-                    }
-                    else -> return -1
+        init {
+            viewModelScope.launch {
+                keys.load()
+                routes.load()
+                if (routes.current().route != InferenceRoute.OPENROUTER_API_KEY)
+                    routes.select(InferenceRoute.OPENROUTER_API_KEY)
+                routes.state.collect { selection ->
+                    val current = selection.availableSelection
+                    access.value = InferenceAccessState(route = current?.route, modeRevision = current?.revision ?: 0)
                 }
-                sink.writeUtf8(text)
-                return text.toByteArray().size.toLong()
             }
-        }.buffer()
-        return body("text/event-stream", source)
-    }
-
-    private fun body(type: String, source: okio.BufferedSource) = object : ResponseBody() {
-        override fun contentLength() = -1L
-        override fun contentType() = type.toMediaType()
-        override fun source() = source
+        }
     }
 
     private class FixtureDatabaseContext(base: Context) : ContextWrapper(base) {
@@ -183,4 +139,62 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
             errorHandler: DatabaseErrorHandler?): SQLiteDatabase =
             baseContext.openOrCreateDatabase("openrouter_fixture_$name", mode, factory, errorHandler)
     }
+}
+
+private fun fixtureNetwork(chain: Interceptor.Chain, mode: String?): Response {
+    val request = chain.request()
+    check(request.url.host == "openrouter.ai" && request.url.isHttps)
+    val path = request.url.encodedPath
+    check(request.header("Authorization") == if (path == "/api/v1/models") null else "Bearer $FIXTURE_KEY")
+    val json = when (path) {
+        "/api/v1/models" -> """
+            {"data":[{"id":"$FIXTURE_MODEL","canonical_slug":"$FIXTURE_MODEL","name":"Alder Text Fixture",
+             "architecture":{"input_modalities":["text"],"output_modalities":["text"]}}],
+             "total_count":1,"links":{"next":null}}
+            """
+        "/api/v1/providers" -> """{"data":[{"name":"$FIXTURE_PROVIDER_NAME","slug":"$FIXTURE_PROVIDER"}]}"""
+        "/api/v1/models/$FIXTURE_MODEL/endpoints" -> """
+            {"data":{"id":"$FIXTURE_MODEL","endpoints":[
+            {"provider_name":"$FIXTURE_PROVIDER_NAME","tag":"untrusted-tag","context_length":8192,
+            "max_completion_tokens":512,"supported_parameters":["max_tokens"]}]}}
+            """
+        "/api/v1/chat/completions" -> {
+            check(request.method == "POST")
+            val kind = if (mode == "error") 404 else 200
+            return fixtureResponse(request, kind, syntheticBody(chain, mode))
+        }
+        else -> error("Fixture URL unrecognized")
+    }
+    check(request.method == "GET")
+    return fixtureResponse(request, 200, body("application/json", Buffer().writeUtf8(json)))
+}
+
+private fun syntheticBody(chain: Interceptor.Chain, mode: String?): ResponseBody {
+    val source = object : Source {
+        private var next = 0
+        override fun timeout() = Timeout.NONE
+        override fun close() = Unit
+        override fun read(sink: Buffer, byteCount: Long): Long {
+            val text = when (next++) {
+                0 -> fixtureChunk("""{"content":"Alder verification"}""")
+                1 -> {
+                    repeat(if (mode == "slow") 180 else 4) {
+                        if (chain.call().isCanceled()) throw IOException("Synthetic request stopped")
+                        Thread.sleep(50)
+                    }
+                    fixtureChunk("""{"content":" reply."}""", "\"stop\"") + "data: [DONE]\n\n"
+                }
+                else -> return -1
+            }
+            sink.writeUtf8(text)
+            return text.toByteArray().size.toLong()
+        }
+    }.buffer()
+    return body("text/event-stream", source)
+}
+
+private fun body(type: String, source: okio.BufferedSource) = object : ResponseBody() {
+    override fun contentLength() = -1L
+    override fun contentType() = type.toMediaType()
+    override fun source() = source
 }

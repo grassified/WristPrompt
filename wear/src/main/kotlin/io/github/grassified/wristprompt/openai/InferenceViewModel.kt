@@ -77,7 +77,7 @@ class InferenceViewModel internal constructor(
     val history = mutableHistory.asStateFlow()
     private var restoreOnStartup = true
     private var openRouterHistoryGeneration: Long? = null
-    private var inFlightOpenRouterTarget: OpenRouterTarget? = null
+    private var inFlightOpenRouter: Pair<Long, OpenRouterTarget>? = null
     private val openRouterAccess = openRouterTextRoute?.keyState?.map { key ->
         key.generation.takeIf { key.configured && !key.storageError }
     } ?: flowOf(null)
@@ -105,8 +105,8 @@ class InferenceViewModel internal constructor(
             viewModelScope.launch {
                 route.target.collect { selected ->
                     if (accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) return@collect
-                    val running = inFlightOpenRouterTarget
-                    if (running != null && running !== selected && completionOwner == null) stop()
+                    val running = inFlightOpenRouter
+                    if (running?.first == epoch && running.second !== selected && completionOwner == null) stop()
                     val entry = writer?.entry ?: return@collect
                     if (entry.route == OpenRouterReplayCodec.route && !conversation.state.busy &&
                         !canContinueOpenRouter(entry, route.availableTarget())
@@ -470,7 +470,16 @@ class InferenceViewModel internal constructor(
         if (routeSwitching.value || chat.value.busy || operation?.isActive == true) {
             mutableHistory.value = history.value.copy(error = "Finish or stop the current operation first."); return
         }
-        val scope = historyScope?.takeIf(::historyOwnerCurrent) ?: return
+        val scope = historyScope?.takeIf(::historyOwnerCurrent)
+        if (scope == null) {
+            if (conversationStore == null) return
+            val access = accounts.value.takeIf { it.route == InferenceRoute.OPENROUTER_API_KEY } ?: return
+            val key = openRouterTextRoute?.keyState?.value ?: return
+            val generation = key.generation?.takeIf { key.configured && !key.storageError } ?: return
+            mutableHistory.value = ConversationHistory(loading = true)
+            launchOperation { loadOpenRouterHistory(access, generation) }
+            return
+        }
         val run = epoch
         mutableHistory.value = history.value.copy(loading = true, error = null)
         launchOperation {
@@ -587,14 +596,14 @@ class InferenceViewModel internal constructor(
         }
         val activeWriter = current ?: ConversationWriter(store, ConversationEntry(
             owner = scope.owner, route = scope.route.name, model = target.model.id,
-            title = conversation.state.draft.take(120), updated = System.currentTimeMillis(),
+            title = conversation.state.draft.take(120).ifBlank { "Chat" }, updated = System.currentTimeMillis(),
             snapshot = conversation.snapshot(), provider = OpenRouterReplayCodec.PROVIDER,
             replayFormat = OpenRouterReplayCodec.FORMAT, openRouterBinding = binding,
         ))
         if (conversation.begin() == null) { publishChat(); return }
         val run = ++epoch
         contextModel = target.model.id
-        inFlightOpenRouterTarget = target
+        inFlightOpenRouter = run to target
         publishChat()
         inputRevision++
         onStarted()
@@ -639,7 +648,7 @@ class InferenceViewModel internal constructor(
                     publishChat()
                 }
             } finally {
-                if (inFlightOpenRouterTarget === target) inFlightOpenRouterTarget = null
+                if (inFlightOpenRouter?.first == run) inFlightOpenRouter = null
             }
         }
     }
@@ -892,7 +901,12 @@ class InferenceViewModel internal constructor(
         operation = job
         job.start()
     }
-    private fun cancelOperation() { epoch++; operation?.cancel(); operation = null }
+    private fun cancelOperation() {
+        epoch++
+        inFlightOpenRouter = null
+        operation?.cancel()
+        operation = null
+    }
     private fun failed(run: Long, failure: Exception) {
         if (run != epoch) return
         val problem = when (failure) {

@@ -18,6 +18,8 @@ import io.github.grassified.wristprompt.openai.TestConversationStore
 import io.github.grassified.wristprompt.storage.ConversationCodec
 import io.github.grassified.wristprompt.storage.ConversationEntry
 import io.github.grassified.wristprompt.storage.ConversationKey
+import io.github.grassified.wristprompt.storage.ConversationStorageException
+import io.github.grassified.wristprompt.storage.ConversationSummary
 import io.github.grassified.wristprompt.storage.HistoryScope
 import io.github.grassified.wristprompt.storage.OpenRouterReplayBinding
 import kotlinx.coroutines.*
@@ -126,7 +128,8 @@ class OpenRouterTextIntegrationTest {
             fixtureResponse(request, 200, fixtureTextResponse().toResponseBody("text/event-stream".toMediaType()))
         })
         val first = makeViewModel(route, store)
-        withContext(main) { first.draft("Hello"); first.send(); first.send() }
+        val prompt = " ".repeat(120) + "Hello"
+        withContext(main) { first.draft(prompt); first.send(); first.send() }
         withTimeout(5000) { first.chat.first { it.stage == ChatStage.COMPLETED } }
         assertEquals(1, posted.size)
         val body = posted.single()
@@ -137,6 +140,8 @@ class OpenRouterTextIntegrationTest {
         assertEquals(setOf("model", "messages", "stream", "max_tokens", "provider", "plugins"), body.keys)
         assertTrue(body.getValue("plugins").jsonArray.all { it.jsonObject["enabled"] == JsonPrimitive(false) })
         assertEquals(1, store.saves.get())
+        assertEquals("Chat", store.entry?.title)
+        assertEquals(prompt, body.getValue("messages").jsonArray.single().jsonObject.getValue("content").jsonPrimitive.content)
         assertEquals(2, checkNotNull(store.entry).snapshot.replay.size)
         first.viewModelScope.coroutineContext.job.cancelAndJoin()
 
@@ -165,14 +170,38 @@ class OpenRouterTextIntegrationTest {
         assertEquals(OpenRouterReplayBinding(FIXTURE_PROVIDER), store.entry!!.openRouterBinding)
     }
 
+    @Test fun historyRefreshRecoversAfterTheInitialStoreListFails() = runBlocking {
+        val store = Store().apply { failList = true }
+        val posted = CopyOnWriteArrayList<JsonObject>()
+        val vm = makeViewModel(route(routeClient(posted)), store)
+        withTimeout(5000) { vm.history.first { it.error != null } }
+        withContext(main) { vm.draft("Before history recovery"); vm.send() }
+        assertTrue(posted.isEmpty())
+        store.failList = false
+        withContext(main) { vm.refreshHistory() }
+        withTimeout(5000) { vm.history.first { !it.loading && it.error == null } }
+        withContext(main) { vm.draft("After history recovery"); vm.send() }
+        withTimeout(5000) { vm.chat.first { it.stage == ChatStage.COMPLETED } }
+        assertEquals(1, store.saves.get())
+        assertEquals(1, posted.size)
+    }
+
     @Test fun cancellationClosesTheRealSocketAndFailedTurnDoesNotPersist() = runBlocking {
+        assertStopBeforeEof(fixtureChunk("""{"content":"Partial text"}"""), "Partial text")
+    }
+
+    @Test fun stopAfterDoneWhileWaitingForEofStillPreventsDurableCommit() = runBlocking {
+        assertStopBeforeEof(fixtureTextResponse("Terminal text"), "Terminal text")
+    }
+
+    private suspend fun assertStopBeforeEof(body: String, preview: String) = coroutineScope {
         ServerSocket(0).use { server ->
             val sent = CompletableDeferred<Unit>()
             val disconnected = async(Dispatchers.IO) {
                 server.accept().use { socket ->
                     consumeFixtureRequest(socket)
                     val input = socket.getInputStream()
-                    val response = fixtureChunk("""{"content":"Partial text"}""").encodeToByteArray()
+                    val response = body.encodeToByteArray()
                     socket.getOutputStream().apply {
                         write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 9999\r\n\r\n".encodeToByteArray())
                         write(response)
@@ -186,7 +215,7 @@ class OpenRouterTextIntegrationTest {
             val store = Store()
             val vm = makeViewModel(route(loopback), store)
             withContext(main) { vm.draft("Interrupted"); vm.send() }
-            withTimeout(5000) { sent.await(); vm.chat.first { it.partial == "Partial text" } }
+            withTimeout(5000) { sent.await(); vm.chat.first { it.partial == preview } }
             withContext(main) { vm.stop() }
             assertEquals(ChatStage.CANCELLED, vm.chat.value.stage)
             assertTrue(withTimeout(5000) { disconnected.await() })
@@ -222,6 +251,48 @@ class OpenRouterTextIntegrationTest {
         }
         withTimeout(5000) { vm.chat.first { it.stage == ChatStage.CANCELLED }; requestClosed.await() }
         assertEquals(1, requests.get())
+        assertEquals(0, store.saves.get())
+    }
+
+    @Test fun stoppedOperationCannotClearTheNextSendForTheSameSelection() = runBlocking {
+        val oldCallStarted = CompletableDeferred<Unit>()
+        val newCallStarted = CompletableDeferred<Unit>()
+        val releaseOldCall = java.util.concurrent.CountDownLatch(1)
+        val newCallClosed = CompletableDeferred<Unit>()
+        val requests = AtomicInteger()
+        val route = route(OkHttpClient.Builder().addInterceptor { chain ->
+            if (requests.incrementAndGet() == 1) {
+                oldCallStarted.complete(Unit)
+                check(releaseOldCall.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                throw IOException("Old fixture call stopped")
+            }
+            newCallStarted.complete(Unit)
+            try {
+                repeat(200) {
+                    if (chain.call().isCanceled()) throw IOException("New fixture call stopped")
+                    Thread.sleep(10)
+                }
+                fixtureResponse(chain.request(), 200, fixtureTextResponse().toResponseBody("text/event-stream".toMediaType()))
+            } finally {
+                newCallClosed.complete(Unit)
+            }
+        })
+        val store = Store()
+        val vm = makeViewModel(route, store)
+        withContext(main) { vm.draft("First"); vm.send() }
+        withTimeout(5000) { oldCallStarted.await() }
+        withContext(main) {
+            vm.stop()
+            vm.draft("Second")
+            vm.send()
+        }
+        releaseOldCall.countDown()
+        withTimeout(5000) { newCallStarted.await() }
+        withContext(main) {
+            route.select(model, provider.copy(provider = OpenRouterProvider("other", "Other")), System.currentTimeMillis())
+        }
+        withTimeout(5000) { vm.chat.first { it.stage == ChatStage.CANCELLED }; newCallClosed.await() }
+        assertEquals(2, requests.get())
         assertEquals(0, store.saves.get())
     }
 
@@ -376,9 +447,13 @@ class OpenRouterTextIntegrationTest {
         val saves = AtomicInteger()
         val lists = AtomicInteger()
         @Volatile var entry: ConversationEntry? = null
+        @Volatile var failList = false
         override suspend fun owner(identityHash: String) = "11111111-1111-1111-1111-111111111111"
-        override suspend fun list(scope: HistoryScope) = listOfNotNull(entry?.takeIf { scope.canView(it.key) }?.summary())
-            .also { lists.incrementAndGet() }
+        override suspend fun list(scope: HistoryScope): List<ConversationSummary> {
+            lists.incrementAndGet()
+            if (failList) throw ConversationStorageException()
+            return listOfNotNull(entry?.takeIf { scope.canView(it.key) }?.summary())
+        }
         override suspend fun load(key: ConversationKey) = entry?.takeIf { it.key == key }
         override suspend fun delete(key: ConversationKey, revision: Long) = error("Not used in this fixture")
         override suspend fun rename(key: ConversationKey, revision: Long, title: String) = error("Not used in this fixture")

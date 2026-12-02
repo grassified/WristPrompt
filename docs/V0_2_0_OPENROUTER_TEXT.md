@@ -98,6 +98,13 @@ activity to seed a fixed draft when the emulator keyboard is unavailable.
 Open Ask, review the draft, acknowledge the disclosure, then press Send.
 Restart the app without clearing its data to check history and explicit reopen.
 
+The disposable 480×480 round Wear run used the fixed draft input. It
+exercised the native picker and provider screen, first-send disclosure,
+streaming, Stop, no-route errors, process restart, explicit reopen and
+successful continuation. The SQLite v2 fixture held two completed exchanges
+and excluded the cancelled and failed attempts. Virtual rotary input moved the
+transcript at 1.5× text size.
+
 ## Live acceptance before enabling OpenRouter Send
 
 1. Use a dedicated standard OpenRouter workspace and ordinary inference key
