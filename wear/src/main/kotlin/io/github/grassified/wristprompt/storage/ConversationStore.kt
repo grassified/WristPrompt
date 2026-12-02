@@ -97,6 +97,16 @@ object ConversationCodec {
             entry.snapshot.validate()
         }
     }
+    internal fun validateReservation(entry: ConversationEntry) {
+        if (!OpenRouterReplayCodec.supports(entry.key)) {
+            validate(entry)
+            return
+        }
+        entry.key.validate()
+        require(entry.replayAvailable)
+        validateSummary(entry.summary())
+        OpenRouterReplayCodec.validateReservation(entry.key, entry.snapshot, requireNotNull(entry.openRouterBinding))
+    }
     internal fun validateSummary(summary: ConversationSummary) {
         require(summary.title.isNotBlank() && summary.title.length <= 120)
         require(summary.updated >= 0 && summary.revision >= 0)

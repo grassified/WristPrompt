@@ -4,6 +4,13 @@ import io.github.grassified.wristprompt.auth.OpenRouterKeyLease
 import io.github.grassified.wristprompt.auth.OpenRouterKeyProtocol
 import io.github.grassified.wristprompt.openai.ApiFailure
 import io.github.grassified.wristprompt.openai.ApiProblem
+import io.github.grassified.wristprompt.openai.ConversationImages
+import io.github.grassified.wristprompt.openai.ImageInput
+import io.github.grassified.wristprompt.storage.ConversationEntry
+import io.github.grassified.wristprompt.storage.ConversationStore
+import io.github.grassified.wristprompt.storage.OpenRouterReplayBinding
+import io.github.grassified.wristprompt.storage.OpenRouterReplayCodec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -15,6 +22,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Authenticator
@@ -30,6 +39,9 @@ import java.util.concurrent.TimeUnit
 
 private const val CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 private const val REQUEST_LIMIT = 128 * 1024
+private const val IMAGE_REQUEST_LIMIT = REQUEST_LIMIT + ImageInput.MAX_ENCODED_IMAGE_BYTES + 128 * ImageInput.MAX_REQUEST_IMAGES
+// GPT-4.1 low detail uses 85 tokens per image. Allow additional protocol overhead.
+private const val IMAGE_TOKEN_RESERVE = 256
 private val JSON = "application/json".toMediaType()
 
 // Explicitly turn off documented defaults that otherwise can modify or process the request.
@@ -41,6 +53,7 @@ private val PLUGINS = listOf(
 internal class PreparedOpenRouterText(
     val target: OpenRouterTarget,
     private val payload: ByteArray,
+    val beforeDispatch: suspend () -> Unit = {},
 ) {
     fun body(): RequestBody = object : RequestBody() {
         override fun contentType() = JSON
@@ -52,6 +65,80 @@ internal class PreparedOpenRouterText(
 }
 
 internal fun prepareOpenRouterText(target: OpenRouterTarget, messages: List<JsonObject>): PreparedOpenRouterText {
+    validateTextBudget(target, messages)
+    val payload = requestPayload(target, messages)
+    if (payload.size > REQUEST_LIMIT) invalidRequest()
+    return PreparedOpenRouterText(target, payload)
+}
+
+internal suspend fun prepareOpenRouterImages(
+    route: OpenRouterTextRoute,
+    target: OpenRouterTarget,
+    lease: OpenRouterKeyLease,
+    database: ConversationStore,
+    entry: ConversationEntry,
+    images: ConversationImages,
+    selected: List<String>,
+    userText: String,
+): PreparedOpenRouterText {
+    // This pair is documented by OpenRouter's GPT-4.1 provider page and OpenAI's vision guide.
+    // The Chat Completions endpoint listing does not attest to per-provider image support.
+    if (target.model.id != "openai/gpt-4.1" || target.candidate.provider.slug != "openai" ||
+        target.model.inputModalities?.containsAll(listOf("text", "image")) != true ||
+        target.model.outputModalities?.contains("text") != true
+    ) throw ApiFailure(ApiProblem.IMAGES_UNSUPPORTED, requestNotSent = true)
+
+    route.requireCurrent(target, lease)
+    if (!OpenRouterReplayCodec.supports(entry.key) || entry.model != target.model.id ||
+        entry.openRouterBinding != OpenRouterReplayBinding(target.candidate.provider.slug) ||
+        entry.owner != database.owner(route.ownerIdentity(lease))
+    ) throw ApiFailure(ApiProblem.STALE_ACCOUNT, requestNotSent = true)
+
+    val user = try {
+        ImageInput.user(userText, selected)
+    } catch (_: IllegalArgumentException) { invalidRequest() }
+    val input = entry.snapshot.replay + user
+    val imageCount = input.sumOf { (it["content"] as? JsonArray)?.size?.minus(1)?.coerceAtLeast(0) ?: 0 }
+    if (imageCount == 0) invalidRequest()
+    if (imageCount > ImageInput.MAX_REQUEST_IMAGES) imageLimit()
+    // Check text and envelope bounds before reading or reserving any image files.
+    val textMessages = input.map { message ->
+        val content = message["content"] as? JsonArray ?: return@map message
+        val text = (content.firstOrNull() as? JsonObject)?.get("text") as? JsonPrimitive ?: invalidRequest()
+        JsonObject(message + ("content" to text))
+    }
+    validateTextBudget(target, textMessages, imageCount)
+    if (requestPayload(target, textMessages).size > REQUEST_LIMIT) invalidRequest()
+
+    // The archive verifies canonical replay, ownership, digests, JPEG decoding and order.
+    val wire = images.prepare(database, entry, selected, input).map { message ->
+        val content = message["content"] as? JsonArray ?: return@map message
+        val parts = content.mapIndexed { index, part ->
+            if (index == 0) buildJsonObject {
+                put("type", "text")
+                put("text", part.jsonObject.getValue("text"))
+            } else buildJsonObject {
+                put("type", "image_url")
+                putJsonObject("image_url") {
+                    put("url", part.jsonObject.getValue("image_url").jsonPrimitive)
+                    put("detail", "low")
+                }
+            }
+        }
+        JsonObject(message + ("content" to JsonArray(parts)))
+    }
+    val payload = requestPayload(target, wire)
+    if (payload.size > IMAGE_REQUEST_LIMIT) imageLimit()
+    route.requireCurrent(target, lease)
+    return PreparedOpenRouterText(target, payload) {
+        try {
+            database.requireReplayTarget(entry)
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE, requestNotSent = true) }
+    }
+}
+
+private fun validateTextBudget(target: OpenRouterTarget, messages: List<JsonObject>, imageCount: Int = 0) {
     val model = target.model.id
     val provider = target.candidate
     if (!isConcreteOpenRouterModel(model) || !isBaseOpenRouterProvider(provider.provider.slug) ||
@@ -70,14 +157,17 @@ internal fun prepareOpenRouterText(target: OpenRouterTarget, messages: List<Json
         inputBytes += content.content.encodeToByteArray().size
     }
     // A conservative app budget with overhead reserve. The server applies the actual tokenizer.
-    if (inputBytes + (32L * messages.size) + 256L > provider.inputTokens) invalidRequest()
-    val bytes = buildJsonObject {
-        put("model", model)
+    if (inputBytes + (32L * messages.size) + 256L + IMAGE_TOKEN_RESERVE * imageCount > provider.inputTokens) invalidRequest()
+}
+
+private fun requestPayload(target: OpenRouterTarget, messages: List<JsonObject>): ByteArray =
+    buildJsonObject {
+        put("model", target.model.id)
         put("messages", JsonArray(messages))
         put("stream", true)
-        put("max_tokens", provider.outputTokens)
+        put("max_tokens", target.candidate.outputTokens)
         putJsonObject("provider") {
-            putJsonArray("only") { add(JsonPrimitive(provider.provider.slug)) }
+            putJsonArray("only") { add(JsonPrimitive(target.candidate.provider.slug)) }
             put("allow_fallbacks", false)
             put("require_parameters", true)
             put("data_collection", "deny")
@@ -86,10 +176,8 @@ internal fun prepareOpenRouterText(target: OpenRouterTarget, messages: List<Json
             PLUGINS.forEach { id -> add(buildJsonObject { put("id", id); put("enabled", false) }) }
         }
     }.toString().encodeToByteArray()
-    if (bytes.size > REQUEST_LIMIT) invalidRequest()
-    return PreparedOpenRouterText(target, bytes)
-}
 
+private fun imageLimit(): Nothing = throw ApiFailure(ApiProblem.IMAGE_LIMIT, requestNotSent = true)
 private fun invalidRequest(): Nothing = throw ApiFailure(ApiProblem.INVALID_REQUEST, requestNotSent = true)
 
 internal class OpenRouterTextTransport(builder: OkHttpClient.Builder = OkHttpClient.Builder()) {
@@ -120,6 +208,7 @@ internal class OpenRouterTextTransport(builder: OkHttpClient.Builder = OkHttpCli
             expectedProviders = setOf(upstream.slug, upstream.name), requireSharedBilling = true)
         val task = async(Dispatchers.IO) {
             try {
+                request.beforeDispatch()
                 validate()
                 owner.ensureActive()
                 call.execute().use { response ->
