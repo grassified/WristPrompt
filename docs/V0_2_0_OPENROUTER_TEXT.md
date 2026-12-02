@@ -86,6 +86,29 @@ saved text idle. Explicitly reopen the compatible chat to continue.
 Production Send is closed pending live acceptance of ordinary-key metadata,
 request-time routing and the supported workspace restrictions.
 
+## H1 image request and replay foundation
+
+Chat Completions accepts an ordered user content array with a text part followed
+by `image_url` parts. H1 builds JPEG data URLs with `detail: "low"` from validated
+local copies. It retains the existing provider filter and applies the same text
+budget, with an image token reserve. The cumulative image limit is six across
+prior completed turns and the current turn, at up to 768 KiB per JPEG. The final
+encoded request is bounded separately from the text envelope.
+
+The initial documented pair is `openai/gpt-4.1` on the `openai` upstream, with
+text and image input and text output required in current catalog metadata.
+The Chat Completions endpoint listing has no per-provider modality contract.
+Image prices and model-family names do not establish compatibility.
+[OpenRouter OpenAPI](https://openrouter.ai/openapi.json)
+· [GPT-4.1 providers](https://openrouter.ai/openai/gpt-4.1/providers)
+· [OpenAI Chat Completions vision](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)
+
+Text-only replay retains its v1 envelope. The v2 envelope contains ordered local
+IDs matched to the completed transcript and uses the same SQLite format key.
+The private archive validates image integrity during materialization, and the
+session rechecks the conversation revision before dispatch. Composer integration,
+transcript restoration checks and live acceptance belong to later H work.
+
 ## Disposable emulator fixture
 
 Use a verified disposable round Wear AVD. Install the debug APK and start

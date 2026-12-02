@@ -156,11 +156,12 @@ class SqliteConversationStore(context: Context) : ConversationStore {
     }
 
     override suspend fun requireReplayTarget(entry: ConversationEntry) = access { db ->
-        ConversationCodec.validate(entry)
         if (exists(db, entry.id)) {
+            ConversationCodec.validate(entry)
             val current = requireLiveReplay(db, entry.key, entry.revision)
             require(current.openRouterBinding == entry.openRouterBinding && current.snapshot.replay == entry.snapshot.replay)
         } else {
+            ConversationCodec.validateReservation(entry)
             require(entry.revision == 0L && entry.snapshot.replay.isEmpty())
             require(ownerExists(db, entry.owner))
         }

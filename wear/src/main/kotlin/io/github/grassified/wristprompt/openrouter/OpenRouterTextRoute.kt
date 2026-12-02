@@ -68,10 +68,13 @@ internal class OpenRouterTextRoute(
 
     suspend fun ownerIdentity(): String? {
         val lease = discoveryLease() ?: return null
-        return MessageDigest.getInstance("SHA-256")
+        return ownerIdentity(lease)
+    }
+
+    fun ownerIdentity(lease: OpenRouterKeyLease): String =
+        MessageDigest.getInstance("SHA-256")
             .digest("openrouter:api-key:${lease.localIdentity}".encodeToByteArray())
             .joinToString("") { "%02x".format(it) }
-    }
 
     suspend fun lease(expected: OpenRouterTarget): OpenRouterKeyLease {
         if (!inferenceAccepted || !disclosureAccepted() || !isCurrent(expected)) stale()
