@@ -2,6 +2,7 @@ package io.github.grassified.wristprompt.openrouter
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
@@ -66,6 +67,13 @@ internal fun fixtureResponse(request: okhttp3.Request, code: Int, body: Response
 
 /** Exercises the production shell, session, adapter and SQLite in the debug storage namespaces. */
 class DebugOpenRouterTextActivity : ComponentActivity() {
+    private lateinit var proof: InferenceViewModel
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("draft-fixture", false)) proof.draft("Hello from the disposable Wear fixture")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val mode = intent.getStringExtra("fixture")
@@ -87,7 +95,7 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
                     textRoute = text, providerDiscovery = OpenRouterMetadata(client()))
             }
         })
-        val proof = viewModels[InferenceViewModel::class.java]
+        proof = viewModels[InferenceViewModel::class.java]
         val models = viewModels[OpenRouterCatalogViewModel::class.java]
         lifecycleScope.launch {
             keys.load()

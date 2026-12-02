@@ -86,6 +86,18 @@ saved text idle. Explicitly reopen the compatible chat to continue.
 Production Send is closed pending live acceptance of ordinary-key metadata,
 request-time routing and the supported workspace restrictions.
 
+## Disposable emulator fixture
+
+Use a verified disposable round Wear AVD. Install the debug APK and start
+`io.github.grassified.wristprompt/.openrouter.DebugOpenRouterTextActivity`. This
+activity keeps a separate synthetic SQLite history and answers requests in
+process. Use `--es fixture slow` on a fresh process to exercise Stop, or
+`--es fixture error` to exercise the no-route error. After selecting the fixture
+model and provider, deliver `-f 0x20000000 --ez draft-fixture true` to the same
+activity to seed a fixed draft when the emulator keyboard is unavailable.
+Open Ask, review the draft, acknowledge the disclosure, then press Send.
+Restart the app without clearing its data to check history and explicit reopen.
+
 ## Live acceptance before enabling OpenRouter Send
 
 1. Use a dedicated standard OpenRouter workspace and ordinary inference key
