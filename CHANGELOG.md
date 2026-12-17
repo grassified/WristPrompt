@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0] - Release candidate
+
+- Isolate provider credentials, route selection and conversation ownership.
+  Migrate legacy OpenAI history to provider-aware storage and preserve
+  completed-turn replay.
+- Add OpenRouter key setup, model catalog and provider endpoint inspection.
+  Text and photo-input chat, streaming, Stop and local replay are implemented
+  behind a closed production Send gate.
+- Verified a disposable-signature in-place emulator upgrade from v0.1.2 to
+  the development baseline. Owner physical acceptance is deferred.
+  See the [candidate audit](docs/RELEASE_AUDIT_v0.2.0.md) for open gates.
+
 ## [0.1.2] - 2026-11-07 (prerelease)
 
 - Offline Unicode/LaTeX rendering with bounded exact-source fallback and source/copy controls.
