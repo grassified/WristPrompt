@@ -295,7 +295,7 @@ class OpenRouterImageProtocolTest {
         suspend fun select(selectedModel: PublicModelCandidate = model, candidate: OpenRouterProviderCandidate = provider) {
             keys.load()
             route.select(selectedModel, candidate, System.currentTimeMillis())
-            route.acceptDisclosure()
+            check(route.acceptActivation(checkNotNull(route.availableTarget()), OPENROUTER_ACTIVATION_POLICY_VERSION))
         }
 
         suspend fun entry(chat: ChatConversation): ConversationEntry {

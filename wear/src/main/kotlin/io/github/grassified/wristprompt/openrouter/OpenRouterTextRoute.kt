@@ -14,6 +14,7 @@ import java.security.MessageDigest
 
 internal const val OPENROUTER_POLICY_VERSION = 1
 internal const val OPENROUTER_BILLING_POLICY = "openrouter_shared"
+internal const val OPENROUTER_ACTIVATION_POLICY_VERSION = 1
 
 internal class OpenRouterTarget(
     val model: PublicModelCandidate,
@@ -33,7 +34,9 @@ internal class OpenRouterTextRoute(
     val keyState = keys.state
     private val mutableTarget = MutableStateFlow<OpenRouterTarget?>(null)
     val target = mutableTarget.asStateFlow()
-    private var accepted: Pair<RouteSelection, Long>? = null
+    private data class ActivationConsent(val route: RouteSelection, val keyGeneration: Long, val policyVersion: Int)
+
+    @Volatile private var consent: ActivationConsent? = null
 
     fun select(model: PublicModelCandidate, candidate: OpenRouterProviderCandidate, metadataTime: Long) {
         val route = currentRoute() ?: return
@@ -54,10 +57,14 @@ internal class OpenRouterTextRoute(
             it.configured && !it.storageError && it.generation == expected.keyGeneration
         } && metadataIsFresh(expected.metadataTime)
 
-    fun disclosureAccepted(): Boolean = availableTarget()?.let { accepted == (it.route to it.keyGeneration) } == true
+    fun canDispatch(expected: OpenRouterTarget): Boolean =
+        inferenceAccepted && isCurrent(expected) &&
+            consent == ActivationConsent(expected.route, expected.keyGeneration, OPENROUTER_ACTIVATION_POLICY_VERSION)
 
-    fun acceptDisclosure() {
-        availableTarget()?.let { accepted = it.route to it.keyGeneration }
+    fun acceptActivation(expected: OpenRouterTarget, policyVersion: Int): Boolean {
+        if (!inferenceAccepted || policyVersion != OPENROUTER_ACTIVATION_POLICY_VERSION || !isCurrent(expected)) return false
+        consent = ActivationConsent(expected.route, expected.keyGeneration, policyVersion)
+        return true
     }
 
     suspend fun discoveryLease(): OpenRouterKeyLease? {
@@ -77,14 +84,14 @@ internal class OpenRouterTextRoute(
             .joinToString("") { "%02x".format(it) }
 
     suspend fun lease(expected: OpenRouterTarget): OpenRouterKeyLease {
-        if (!inferenceAccepted || !disclosureAccepted() || !isCurrent(expected)) stale()
+        if (!canDispatch(expected)) stale()
         val lease = discoveryLease() ?: stale()
-        if (lease.generation != expected.keyGeneration || !isCurrent(expected)) stale()
+        if (lease.generation != expected.keyGeneration || !canDispatch(expected)) stale()
         return lease
     }
 
     suspend fun requireCurrent(expected: OpenRouterTarget, lease: OpenRouterKeyLease) {
-        if (!inferenceAccepted || !disclosureAccepted() || !isCurrent(expected) || !keys.current(lease) || !isCurrent(expected)) stale()
+        if (!canDispatch(expected) || !keys.current(lease) || !canDispatch(expected)) stale()
     }
 
     private fun currentRoute() = routes.value.availableSelection?.takeIf { it.route == InferenceRoute.OPENROUTER_API_KEY }

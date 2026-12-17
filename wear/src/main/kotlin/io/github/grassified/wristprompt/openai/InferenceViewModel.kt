@@ -571,7 +571,7 @@ class InferenceViewModel internal constructor(
             return
         }
         val access = accounts.value
-        if (!route.inferenceAccepted || !route.disclosureAccepted() || routeSwitching.value ||
+        if (!route.canDispatch(target) || routeSwitching.value ||
             operation?.isActive == true || !routeMatches(access) || access != observedAccess ||
             target.keyGeneration != openRouterHistoryGeneration
         ) return
@@ -634,7 +634,7 @@ class InferenceViewModel internal constructor(
                     val result = session.openRouterText(route, request, lease, onDispatch = {
                         withContext(Dispatchers.Main.immediate) {
                             if (run != epoch) throw CancellationException()
-                            if (!route.isCurrent(target) || !historyOwnerCurrent(scope))
+                            if (!route.canDispatch(target) || !historyOwnerCurrent(scope))
                                 throw ApiFailure(ApiProblem.STALE_ACCOUNT, requestNotSent = true)
                             if (inputRevision != token || conversation.state.draft != draft ||
                                 imageSelection.selected.value != selectedImages || !beginValidated()) {

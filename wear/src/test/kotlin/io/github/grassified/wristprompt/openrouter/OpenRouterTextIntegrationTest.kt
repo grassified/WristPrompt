@@ -4,8 +4,11 @@ import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.OpenRouterKeyLease
 import io.github.grassified.wristprompt.auth.OpenRouterKeyRepository
+import io.github.grassified.wristprompt.auth.OpenRouterKeyTransfer
+import io.github.grassified.wristprompt.auth.ProfileProtocol
 import io.github.grassified.wristprompt.auth.RouteSelection
 import io.github.grassified.wristprompt.auth.RouteSelectionState
+import io.github.grassified.wristprompt.bridge.BridgeProtocol
 import io.github.grassified.wristprompt.openai.ApiFailure
 import io.github.grassified.wristprompt.openai.ApiProblem
 import io.github.grassified.wristprompt.openai.ChatStage
@@ -22,6 +25,7 @@ import io.github.grassified.wristprompt.storage.ConversationStorageException
 import io.github.grassified.wristprompt.storage.ConversationSummary
 import io.github.grassified.wristprompt.storage.HistoryScope
 import io.github.grassified.wristprompt.storage.OpenRouterReplayBinding
+import io.github.grassified.wristprompt.storage.SecretRecord
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -323,21 +327,77 @@ class OpenRouterTextIntegrationTest {
         val client = OkHttpClient.Builder().addInterceptor { attempts.incrementAndGet(); error("Unexpected request") }
         val transport = OpenRouterTextTransport(client)
         val gated = OpenRouterTextRoute(routes, keys, transport)
-        select(gated)
+        gated.select(model, provider, System.currentTimeMillis())
         val current = checkNotNull(gated.availableTarget())
-        assertEquals(ApiProblem.STALE_ACCOUNT, runCatching { gated.lease(current) }.exceptionOrNull().let { (it as ApiFailure).problem })
+        assertFalse(activate(gated, current))
+        assertNotSent { gated.lease(current) }
         val live = route(OkHttpClient.Builder().addInterceptor { attempts.incrementAndGet(); error("Unexpected request") })
         select(live)
         val beforeSwitch = checkNotNull(live.availableTarget())
+        val lease = live.lease(beforeSwitch)
         routes.value = RouteSelectionState(RouteSelection(InferenceRoute.OPENAI_API_KEY, 9))
         routes.value = RouteSelectionState(selection.copy(revision = 10))
-        select(live)
-        assertFalse(live.isCurrent(beforeSwitch))
+        live.select(model, provider, System.currentTimeMillis())
+        val afterSwitch = checkNotNull(live.availableTarget())
+        assertFalse(activate(live, beforeSwitch))
+        assertNotSent { live.requireCurrent(beforeSwitch, lease) }
+        assertNotSent { live.lease(afterSwitch) }
+        assertTrue(activate(live, afterSwitch))
+        live.requireCurrent(afterSwitch, lease)
         val valid = prepareOpenRouterText(target(), listOf(message("Hello")))
         val wrong = OpenRouterKeyLease(1, "someone", "sk-openai")
         assertEquals(ApiProblem.INVALID_REQUEST,
             (runCatching { transport.stream(valid, wrong, coroutineContext.job, {}, {}) }.exceptionOrNull() as ApiFailure).problem)
         assertEquals(0, attempts.get())
+    }
+
+    @Test fun activationRequiresCurrentPolicyAndReviewedTargetAndDoesNotSurviveRecreation() = runBlocking {
+        keys.load()
+        val builder = OkHttpClient.Builder().addInterceptor { error("Unexpected request") }
+        val live = route(builder)
+        live.select(model, provider, System.currentTimeMillis())
+        val reviewed = checkNotNull(live.availableTarget())
+        assertNotSent { live.lease(reviewed) }
+        assertFalse(live.acceptActivation(reviewed, OPENROUTER_ACTIVATION_POLICY_VERSION - 1))
+        assertNotSent { live.lease(reviewed) }
+
+        live.select(model, provider, System.currentTimeMillis())
+        val reselected = checkNotNull(live.availableTarget())
+        assertFalse(activate(live, reviewed))
+        assertNotSent { live.lease(reselected) }
+        assertTrue(activate(live, reselected))
+        live.requireCurrent(reselected, live.lease(reselected))
+
+        val restarted = route(builder)
+        restarted.select(model, provider, System.currentTimeMillis())
+        assertNotSent { restarted.lease(checkNotNull(restarted.availableTarget())) }
+    }
+
+    @Test fun activationDoesNotFollowAReplacementCredential() = runBlocking {
+        val now = 1_000_000L
+        val record = object : SecretRecord {
+            private var bytes = checkNotNull(fixtureSecretRecord().read())
+            override fun read() = bytes.clone()
+            override fun write(plaintext: ByteArray) { bytes = plaintext.clone() }
+        }
+        val replaceable = OpenRouterKeyRepository(record) { now }
+        replaceable.load()
+        val live = OpenRouterTextRoute(routes, replaceable, OpenRouterTextTransport(), inferenceAccepted = true, now = { now })
+        live.select(model, provider, now)
+        val before = checkNotNull(live.availableTarget())
+        assertTrue(activate(live, before))
+        val lease = live.lease(before)
+
+        val host = BridgeProtocol.newHostId()
+        val binding = replaceable.prepare("watch", "phone", host)
+        replaceable.accept("phone", "watch", host, ProfileProtocol.encode(OpenRouterKeyTransfer(binding, "$FIXTURE_KEY-replaced")))
+        assertNotSent { live.requireCurrent(before, lease) }
+        live.select(model, provider, now)
+        val after = checkNotNull(live.availableTarget())
+        assertFalse(activate(live, before))
+        assertNotSent { live.lease(after) }
+        assertTrue(activate(live, after))
+        assertNotEquals(lease.generation, live.lease(after).generation)
     }
 
     @Test fun errorsRedirectsWrongIdentityAndUnsupportedBillingNeverReturnCompletedText() = runBlocking {
@@ -422,7 +482,16 @@ class OpenRouterTextIntegrationTest {
 
     private fun select(route: OpenRouterTextRoute) {
         route.select(model, provider, System.currentTimeMillis())
-        route.acceptDisclosure()
+        check(activate(route, checkNotNull(route.availableTarget())))
+    }
+
+    private fun activate(route: OpenRouterTextRoute, target: OpenRouterTarget) =
+        route.acceptActivation(target, OPENROUTER_ACTIVATION_POLICY_VERSION)
+
+    private suspend fun assertNotSent(block: suspend () -> Unit) {
+        val failure = runCatching { block() }.exceptionOrNull() as ApiFailure
+        assertEquals(ApiProblem.STALE_ACCOUNT, failure.problem)
+        assertTrue(failure.requestNotSent)
     }
 
     private fun routeClient(posted: MutableList<JsonObject>) = OkHttpClient.Builder().addInterceptor { chain ->

@@ -83,8 +83,26 @@ saved text idle. Explicitly reopen the compatible chat to continue.
 [Chat Completions](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
 · [Streaming](https://openrouter.ai/docs/api_reference/streaming)
 
-Production Send is closed pending live acceptance of ordinary-key metadata,
-request-time routing and the supported workspace restrictions.
+## Experimental activation
+
+Distributable Send stays closed until separately authorized live acceptance
+and policy approval. In an enabled acceptance build, the watch opens a policy
+review from the composer. **Enable for this session** records consent and
+returns to the draft. Only a subsequent explicit Send can submit the request.
+Cancel leaves the draft intact and records no consent.
+
+| Boundary | What the watch can establish |
+| --- | --- |
+| Request restrictions | The watch submits the exact concrete model, one selected base provider, no fallbacks, required parameter support, the data-collection filter and the documented plugin overrides above. |
+| User-managed workspace | The user needs a dedicated standard workspace and ordinary capped key, shared-credit billing, no BYOK or private endpoints, and no locked or processing/routing defaults. The user checks logging and retention settings. Ordinary-key metadata and filtered model discovery cannot establish those conditions. Keep the workspace settings in force while using the experiment. |
+| Post-dispatch evidence | Existing validation checks the returned model and checks provider, BYOK and tool activity when reported. Response fields and the OpenRouter Activity record can help check an attempt after it was sent. Missing fields cannot establish routing, billing or privacy. The data-collection filter gives no zero-retention guarantee. |
+
+Consent lives in process memory and matches the credential generation, active
+route revision and activation policy version. Key replacement or removal, a
+route change, a policy revision or a process restart requires a fresh opt-in.
+A confirmation opened for an old selection cannot grant consent to a newly
+selected target. The activation policy version is independent of saved replay
+compatibility.
 
 ## H1 image request and replay foundation
 
@@ -142,7 +160,9 @@ process. Use `--es fixture slow` on a fresh process to exercise Stop, or
 `--es fixture error` to exercise the no-route error. After selecting the fixture
 model and provider, deliver `-f 0x20000000 --ez draft-fixture true` to the same
 activity to seed a fixed draft when the emulator keyboard is unavailable.
-Open Ask, review the draft, acknowledge the disclosure, then press Send.
+Open Ask, choose Review and read the activation policy. Cancel to check the
+draft remains, then review again and choose Enable for this session. Verify
+that the draft remains open until a separate tap on Send.
 Restart the app without clearing its data to check history and explicit reopen.
 
 The disposable 480×480 round Wear run used the fixed draft input. It

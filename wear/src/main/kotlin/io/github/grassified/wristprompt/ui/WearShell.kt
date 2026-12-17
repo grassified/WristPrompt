@@ -35,9 +35,11 @@ import io.github.grassified.wristprompt.auth.*
 import io.github.grassified.wristprompt.bridge.WatchAuthViewModel
 import io.github.grassified.wristprompt.bridge.WatchAuthState
 import io.github.grassified.wristprompt.openai.*
+import io.github.grassified.wristprompt.openrouter.OPENROUTER_ACTIVATION_POLICY_VERSION
 import io.github.grassified.wristprompt.openrouter.OpenRouterCatalogViewModel
 import io.github.grassified.wristprompt.openrouter.OpenRouterPublicCatalog
 import io.github.grassified.wristprompt.openrouter.OpenRouterMetadata
+import io.github.grassified.wristprompt.openrouter.OpenRouterTarget
 
 @Composable
 internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewModel, proof: InferenceViewModel) {
@@ -368,7 +370,7 @@ internal fun WearShellContent(
                     }
                 }
             }
-            PrimaryControl(surface, welcome, state, chatBusy, ui, proof, interaction, navigation)
+            PrimaryControl(surface, welcome, state, chatBusy, ui, proof, interaction, navigation, target)
         }
     }
 }
@@ -377,6 +379,7 @@ internal fun WearShellContent(
 private fun PrimaryControl(
     surface: Surface, welcome: Boolean, state: ProofState, chatBusy: Boolean,
     ui: ShellPresentation, proof: InferenceViewModel, interaction: ShellInteraction, navigation: ShellNavigationViewModel,
+    target: OpenRouterTarget?,
 ) {
     val action = primaryAction(surface, state.busy || chatBusy, welcome) ?: return
     val textRoute = proof.openRouterTextRoute?.takeIf { ui.billing == "OpenRouter API key" }
@@ -397,16 +400,20 @@ private fun PrimaryControl(
         val ready by sendSource.first.collectAsStateWithLifecycle(initialValue = sendSource.second)
         ready && ui.proofAvailable && state.selectedSlug != null
     } else true
-    var disclosure by remember(surface) { mutableStateOf(false) }
-    if (disclosure && textRoute != null) {
+    var disclosure by remember(surface, target) { mutableStateOf(false) }
+    val needsActivation = textRoute != null && target != null && !textRoute.canDispatch(target)
+    if (disclosure && action == PrimaryAction.SEND && textRoute != null && target != null) {
         AlertDialog(visible = true, onDismissRequest = { disclosure = false },
-            title = { Text("OpenRouter chat") },
-            text = { Text("OpenRouter and your chosen provider may process your prompt, photos and chat history. " +
-                "OpenRouter chooses the endpoint. Deployment and region can vary. " +
-                "Shared capacity charges OpenRouter credits. BYOK can charge your upstream account and is outside this mode. " +
-                "Data-collection restrictions allow some retention. Stop cancels this watch’s request. Upstream work and charges can continue.") }) {
-            item { Button(onClick = { textRoute.acceptDisclosure(); disclosure = false },
-                modifier = Modifier.fillMaxWidth(), label = { Text("Review message") }) }
+            title = { Text("Experimental OpenRouter") }) {
+            item { ShellText("The watch requests your chosen model and provider, with fallbacks off and data collection denied. OpenRouter chooses the endpoint.") }
+            item { ShellText("OpenRouter and the provider may process and retain prompts, photos and replayed chat history. Stop cancels the watch request. Upstream work and charges can continue.") }
+            item { ShellText("Use a dedicated workspace and capped key. Check shared-credit billing and logging. Keep BYOK, private endpoints, and workspace defaults that modify, route or process inputs off.") }
+            item { ShellText("The watch cannot verify workspace settings or guarantee the endpoint, billing or retention. Response checks happen after sending.") }
+            item { Button(onClick = {
+                textRoute.acceptActivation(target, OPENROUTER_ACTIVATION_POLICY_VERSION)
+                disclosure = false
+            }, modifier = Modifier.fillMaxWidth(), label = { Text("Enable for this session") }) }
+            item { Button(onClick = { disclosure = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Cancel") }) }
         }
     }
     if (action == PrimaryAction.SEND) Text(
@@ -428,11 +435,13 @@ private fun PrimaryControl(
         } else when (action) {
             PrimaryAction.ASK -> interaction::ask
             PrimaryAction.SEND -> {
-                { if (textRoute != null && !textRoute.disclosureAccepted()) disclosure = true else interaction.send() }
+                { if (needsActivation) disclosure = true else interaction.send() }
             }
             PrimaryAction.STOP -> interaction::stop
         }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = { Text(recovery?.primaryLabel(largeFont) ?: action.label) })
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = {
+                Text(if (action == PrimaryAction.SEND && needsActivation) "Review" else recovery?.primaryLabel(largeFont) ?: action.label)
+            })
     }
 }
 

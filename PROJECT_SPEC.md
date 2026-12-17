@@ -191,5 +191,7 @@ OpenRouter chooses an eligible endpoint under the selected provider. Enforce
 fixed request privacy and routing, isolated credentials and billing, one
 attempt per explicit Send, actual HTTP Stop, completed-only history and explicit
 compatible continuation. Use deterministic offline fixtures for development.
-Require live ordinary-key acceptance for production OpenRouter Send. See
+Require separately authorized live ordinary-key acceptance and policy approval
+for production OpenRouter Send. Experimental activation also requires consent
+for the current credential generation, route revision and policy version. See
 [the text routing policy](docs/V0_2_0_OPENROUTER_TEXT.md).
