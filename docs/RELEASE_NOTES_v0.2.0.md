@@ -12,9 +12,10 @@ OpenRouter key setup, model browsing and provider endpoint inspection are
 implemented. The Wear app also implements provider-scoped text and photo-input
 chat with streaming, Stop and completed-turn replay. **OpenRouter Send is
 disabled in production.** The candidate ships with the inference acceptance
-gate closed. In builds that explicitly enable that gate, experimental consent
-is scoped to the selected key, model and provider for the current session.
-Sending requires a separate tap.
+gate closed. In an enabled acceptance build, experimental consent is
+process-local and scoped to the credential generation, active route revision
+and activation policy version. The app rejects confirmation if the reviewed
+target has become stale. Sending requires a separate tap.
 
 A disposable-signature emulator upgrade from v0.1.2 to the development
 baseline passed. The owner deferred physical acceptance. Production-signed
