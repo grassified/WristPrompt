@@ -4,7 +4,6 @@ import argparse
 from pathlib import Path
 import re
 import time
-import uuid
 import xml.etree.ElementTree as ET
 
 from wear_adb import PACKAGE, adb_call, adb_path, discover_watch, require_debug, screenshot
@@ -53,8 +52,7 @@ def main():
 
     def restart():
         device('shell', 'am', 'force-stop', PACKAGE)
-        device('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.openai.DebugScenarioActivity',
-               '-f', '0x10008000', '--es', 'scenario', 'MANY_MODELS', '--es', 'launch_id', uuid.uuid4().hex)
+        device('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.favorites.DebugModelFavoritesActivity', '-f', '0x10008000')
         wait_for('Manage favorites', '✓ Synthetic model 1')
 
     def ordered(first, second):

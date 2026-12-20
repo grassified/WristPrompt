@@ -1,8 +1,6 @@
 package io.github.grassified.wristprompt.openai
 
 import android.os.Bundle
-import androidx.datastore.preferences.preferencesDataStore
-import io.github.grassified.wristprompt.storage.ModelFavorites
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -39,8 +37,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.material3.Text
 import kotlinx.coroutines.launch
-
-private val Context.favoriteFixtureStore by preferencesDataStore(name = "debug_model_favorites")
 
 internal class ScenarioOwner(val fixture: DebugScenarios) : ViewModel() {
     val presentationMetrics = PresentationMetrics()
@@ -179,8 +175,7 @@ class DebugScenarioActivity : ComponentActivity() {
                     Box(Modifier.weight(1f)) {
                         WearShellContent(f.accounts, f.authState, f.key, KeySetupStatus.IDLE, false, f.vm,
                             ConnectionActions({}, {}, {}, {}, {}, {}), f.surface,
-                            null, metrics, presets = debugPrompts,
-                            modelFavorites = remember { ModelFavorites(applicationContext.favoriteFixtureStore) })
+                            null, metrics, presets = debugPrompts)
                     }
                 }
             }
