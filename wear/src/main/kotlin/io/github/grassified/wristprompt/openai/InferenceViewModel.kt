@@ -74,6 +74,16 @@ class InferenceViewModel internal constructor(
     private var cleared = false
     private var historyScope: HistoryScope? = null
     private var catalogScope: HistoryScope? = null
+    private val mutableFavoriteScope = MutableStateFlow<HistoryScope?>(null)
+    internal val favoriteScope = mutableFavoriteScope.asStateFlow()
+
+    internal fun currentFavoriteScope(): HistoryScope? {
+        if (routeSwitching.value || accounts.value != observedAccess || !routeMatches(accounts.value)) return null
+        val scope = favoriteScope.value ?: return null
+        return if (scope.route == InferenceRoute.OPENROUTER_API_KEY) {
+            scope.takeIf { historyOwnerCurrent(it) && accounts.value.route == it.route }
+        } else scope.takeIf { catalogScope == it && prepared?.let(::compatible) == true }
+    }
     private var writer: ConversationWriter? = null
     private val mutableHistory = MutableStateFlow(ConversationHistory())
     val history = mutableHistory.asStateFlow()
@@ -96,6 +106,7 @@ class InferenceViewModel internal constructor(
                 historyScope = null
                 openRouterHistoryGeneration = null
                 catalogScope = null
+                mutableFavoriteScope.value = null
                 mutableHistory.value = ConversationHistory()
                 if (!retainDraft) clearChat()
                 mutableState.value = ProofState(problem = account.problem, mode = account.mode, modeRevision = account.modeRevision)
@@ -132,7 +143,10 @@ class InferenceViewModel internal constructor(
                 route.keyState.value.generation != generation
             ) return
             openRouterHistoryGeneration = generation
-            resolveHistory(HistoryScope(owner, InferenceRoute.OPENROUTER_API_KEY), run)
+            val scope = HistoryScope(owner, InferenceRoute.OPENROUTER_API_KEY)
+            resolveHistory(scope, run)
+            if (run == epoch && historyScope == scope && historyOwnerCurrent(scope) &&
+                accounts.value == access && routeMatches(access)) mutableFavoriteScope.value = scope
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -274,6 +288,7 @@ class InferenceViewModel internal constructor(
         val run = ++epoch
         prepared = null
         catalogScope = null
+        mutableFavoriteScope.value = null
         writer?.entry?.let { conversation.readOnly(readOnlyReason(it, false)); publishChat() }
         mutableState.value = ProofState(stage = ProofStage.LOADING, mode = state.value.mode, configuration = conversation.configuration, modeRevision = state.value.modeRevision)
         launchOperation {
@@ -307,6 +322,7 @@ class InferenceViewModel internal constructor(
                     conversation.readOnly(readOnlyReason(it, canContinue(it, catalog, restored)))
                     publishChat()
                 }
+                mutableFavoriteScope.value = verifiedScope
                 mutableState.value = ProofState(ProofStage.READY, catalog.models,
                     restored, mode = catalog.credential.mode, modeRevision = catalog.credential.modeRevision, configuration = conversation.configuration,
                     thinkingNotice = if (priorModel != null && priorModel != restored && priorConfiguration.controls.isNotEmpty())
@@ -901,6 +917,7 @@ class InferenceViewModel internal constructor(
             else writer?.entry?.let { conversation.readOnly(readOnlyReason(it, false)); publishChat() }
             prepared = null
             catalogScope = null
+            mutableFavoriteScope.value = null
             mutableState.value = ProofState(stage = ProofStage.FAILED, problem = problem, mode = state.value.mode, modeRevision = state.value.modeRevision)
         }
     }

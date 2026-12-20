@@ -218,6 +218,7 @@ internal class DebugScenarios(val scenario: DebugScenario) {
     private val historyStore = when (scenario) {
         DebugScenario.SAVED_CHATS_HISTORY -> DebugHistoryStore()
         DebugScenario.READ_ONLY_HISTORY -> DebugHistoryStore(readOnly = true)
+        DebugScenario.MANY_MODELS -> DebugHistoryStore(empty = true)
         else -> null
     }
     val vm = InferenceViewModel(access, InferenceSession({
