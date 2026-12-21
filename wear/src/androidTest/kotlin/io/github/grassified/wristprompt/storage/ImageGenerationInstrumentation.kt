@@ -158,27 +158,7 @@ class ImageGenerationInstrumentation : Instrumentation() {
             .appendText("$name scale=${value.scale} pan=${value.x},${value.y} viewport=${value.bounds.width()}x${value.bounds.height()} max=${value.maxX},${value.maxY}\n")
     }
     private fun gesture(pinch: Boolean, bounds: Rect, direction: Float = 1f) {
-        val start = SystemClock.uptimeMillis()
-        val props = Array(2) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = MotionEvent.TOOL_TYPE_FINGER } }
-        fun event(action: Int, count: Int, x0: Float, y0: Float, x1: Float, y1: Float, step: Int) {
-            val coords = arrayOf(MotionEvent.PointerCoords().apply { x = x0; y = y0; pressure = 1f; size = 1f },
-                MotionEvent.PointerCoords().apply { x = x1; y = y1; pressure = 1f; size = 1f })
-            val event = MotionEvent.obtain(start, start + step * 16L, action, count, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
-            try { sendPointerSync(event) } finally { event.recycle() }
-        }
-        val cx = bounds.exactCenterX(); val cy = bounds.exactCenterY()
-        val initial = minOf(bounds.width(), bounds.height()) * 0.09f
-        val spread = minOf(bounds.width(), bounds.height()) * 0.23f
-        val pan = bounds.width() * 0.32f * direction
-        event(MotionEvent.ACTION_DOWN, 1, cx - if (pinch) initial else 0f, cy, cx + initial, cy, 0)
-        if (pinch) event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, cx - initial, cy, cx + initial, cy, 1)
-        repeat(12) { i ->
-            val offset = initial + spread * i / 11
-            event(MotionEvent.ACTION_MOVE, if (pinch) 2 else 1, cx + if (pinch) -offset else pan * i / 11, cy,
-                cx + offset, cy, i + 2)
-        }
-        if (pinch) event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, cx - initial - spread, cy, cx + initial + spread, cy, 14)
-        event(MotionEvent.ACTION_UP, 1, cx + if (pinch) -initial - spread else pan, cy, cx + initial + spread, cy, 15)
+        viewerGesture(pinch, bounds, direction)
         idle()
     }
     private fun capture(name: String) {
@@ -308,4 +288,28 @@ class ImageGenerationInstrumentation : Instrumentation() {
         main { fixture.report() }
         fixture.store.close()
     }
+}
+
+internal fun Instrumentation.viewerGesture(pinch: Boolean, bounds: Rect, direction: Float = 1f) {
+    val start = SystemClock.uptimeMillis()
+    val props = Array(2) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+    fun event(action: Int, count: Int, x0: Float, y0: Float, x1: Float, y1: Float, step: Int) {
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = x0; y = y0; pressure = 1f; size = 1f },
+            MotionEvent.PointerCoords().apply { x = x1; y = y1; pressure = 1f; size = 1f })
+        val event = MotionEvent.obtain(start, start + step * 16L, action, count, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { sendPointerSync(event) } finally { event.recycle() }
+    }
+    val cx = bounds.exactCenterX(); val cy = bounds.exactCenterY()
+    val initial = minOf(bounds.width(), bounds.height()) * 0.09f
+    val spread = minOf(bounds.width(), bounds.height()) * 0.23f
+    val pan = bounds.width() * 0.32f * direction
+    event(MotionEvent.ACTION_DOWN, 1, cx - if (pinch) initial else 0f, cy, cx + initial, cy, 0)
+    if (pinch) event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, cx - initial, cy, cx + initial, cy, 1)
+    repeat(12) { i ->
+        val offset = initial + spread * i / 11
+        event(MotionEvent.ACTION_MOVE, if (pinch) 2 else 1, cx + if (pinch) -offset else pan * i / 11, cy,
+            cx + offset, cy, i + 2)
+    }
+    if (pinch) event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, cx - initial - spread, cy, cx + initial + spread, cy, 14)
+    event(MotionEvent.ACTION_UP, 1, cx + if (pinch) -initial - spread else pan, cy, cx + initial + spread, cy, 15)
 }

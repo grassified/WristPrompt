@@ -752,22 +752,32 @@ class InferenceViewModel internal constructor(
         return content
     }
 
-    /** Recheck the active display after IO so a late result cannot cross chats/accounts. */
-    suspend fun sentThumbnail(message: ChatMessage, id: String, scope: Long = sentImageScope.value): ByteArray {
-        val key = withContext(Dispatchers.Main.immediate) {
+    suspend fun sentThumbnail(message: ChatMessage, id: String, scope: Long = sentImageScope.value): ByteArray =
+        readSent(message, id, scope) { it.thumbnail }
+
+    internal suspend fun <T> viewSentImage(message: ChatMessage, id: String, scope: Long, decode: (ByteArray) -> T): T =
+        readSent(message, id, scope) { decode(it.image) }
+
+    /** Validate the canonical row before archive access and again after decoding. */
+    private suspend fun <T> readSent(message: ChatMessage, id: String, scope: Long,
+        read: (io.github.grassified.wristprompt.images.ImageContent) -> T): T {
+        fun currentKey(): ConversationKey {
             val key = writer?.entry?.key ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
             if (!ownsAttachment(key, scope) || message.role != ChatRole.USER || message.status != ChatMessageStatus.COMPLETED ||
                 id !in message.attachments || message !in conversation.state.messages)
                 throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
-            key
+            return key
         }
+        val key = withContext(Dispatchers.Main.immediate) { currentKey() }
         val store = conversationStore ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
-        val bytes = (conversationImages ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)).thumbnail(store, key, message.id, id)
+        val archive = conversationImages ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
+        val result = withContext(Dispatchers.Default) { read(archive.sentContent(store, key, message.id, id)) }
         withContext(Dispatchers.Main.immediate) {
-            if (!ownsAttachment(key, scope)) throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
+            if (currentKey() != key) throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
         }
-        return bytes
+        return result
     }
+
     private fun send(imageGeneration: Boolean, onStarted: () -> Unit) {
         if (routeSwitching.value || operation?.isActive == true || state.value.busy) return
         val catalog = prepared?.takeIf(::compatible) ?: return

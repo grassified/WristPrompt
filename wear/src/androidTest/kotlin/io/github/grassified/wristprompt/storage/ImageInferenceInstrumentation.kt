@@ -1,5 +1,6 @@
 package io.github.grassified.wristprompt.storage
 
+import io.github.grassified.wristprompt.ui.decodeSentImage
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
@@ -65,8 +66,76 @@ class ImageInferenceInstrumentation : Instrumentation() {
             onEvent(ResponseEvent.Completed("synthetic answer"))
         }
     }
+    private fun awaitNode(label: String): AccessibilityNodeInfo {
+        fun find(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            if (n.isVisibleToUser && (n.contentDescription?.toString() == label || n.text?.toString() == label)) return n
+            return (0 until n.childCount).firstNotNullOfOrNull { find(n.getChild(it)) }
+        }
+        repeat(60) {
+            SystemClock.sleep(100)
+            find(uiAutomation.rootInActiveWindow)?.let { return it }
+        }
+        error("Missing viewer node")
+    }
+
+    private fun verifyViewer(file: File) {
+        fun capture(name: String) {
+            uiAutomation.waitForIdle(300, 5000)
+            val bitmap = uiAutomation.takeScreenshot()
+            try {
+                File(isolated.filesDir, "p3-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } finally { bitmap.recycle() }
+        }
+        fun bounds(label: String) = Rect().also(awaitNode(label)::getBoundsInScreen)
+        fun viewport() = awaitNode("Image viewer").apply { check(refresh()) }.stateDescription.toString()
+        val label = "Sent photo 2"
+        capture("thumbnail")
+        val before = bounds(label)
+        val tap = Rect(before)
+        check(tap.intersect(0, 35, targetContext.resources.displayMetrics.widthPixels,
+            targetContext.resources.displayMetrics.heightPixels - 140))
+        fun open() {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                uiAutomation.executeShellCommand("input tap ${tap.centerX()} ${tap.centerY()}")).use { it.readBytes() }
+        }
+        phase = "viewer-open"
+        open()
+        awaitNode("Fullscreen photo 2")
+        check(viewport().startsWith("Zoom 1.0x"))
+        capture("fit")
+        phase = "viewer-zoom"
+        val area = bounds("Image viewer")
+        viewerGesture(true, area)
+        capture("zoom")
+        val zoom = viewport()
+        check(zoom.substringAfter("Zoom ").substringBefore("x").toFloat() > 1f)
+        phase = "viewer-pan"
+        viewerGesture(false, area)
+        capture("pan")
+        check(viewport().substringAfter("pan ") != zoom.substringAfter("pan "))
+        phase = "viewer-back"
+        sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        check(bounds(label) == before)
+        capture("back")
+        phase = "viewer-missing"
+        val original = file.readBytes()
+        check(file.delete())
+        try {
+            open()
+            awaitNode("Image unavailable")
+            val unavailable = viewport()
+            viewerGesture(true, bounds("Image viewer"))
+            uiAutomation.waitForIdle(300, 5000)
+            check(viewport() == unavailable)
+            capture("missing")
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            check(bounds(label) == before)
+        } finally { file.writeBytes(original) }
+    }
+
     /** Traverse the actual Compose transcript, requiring decoded image semantics, not just metadata. */
-    private suspend fun showTranscript(vm: InferenceViewModel, count: Int, unavailable: Boolean = false) {
+    private suspend fun showTranscript(vm: InferenceViewModel, count: Int, unavailable: Boolean = false, viewerFile: File? = null) {
         withContext(Dispatchers.Main) { DebugTranscriptActivity.fixture = vm }
         val activity = startActivitySync(Intent(targetContext, DebugTranscriptActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
@@ -88,6 +157,7 @@ class ImageInferenceInstrumentation : Instrumentation() {
                     val bitmap = uiAutomation.takeScreenshot()
                     val file = File(isolated.filesDir, "v011-transcript-$checkpoint-${if (unavailable) "unavailable" else count}.png")
                     file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
+                    viewerFile?.let(::verifyViewer)
                     return
                 }
                 uiAutomation.executeShellCommand(if (it % 2 == 0) "input swipe 220 270 220 200 450"
@@ -141,7 +211,7 @@ class ImageInferenceInstrumentation : Instrumentation() {
                 val restored = vm.chat.value.messages.first()
                 restored.attachments.forEach { check(vm.sentThumbnail(restored, it).isNotEmpty()) }
                 phase = "restart-decoded-transcript"
-                showTranscript(vm, 2)
+                showTranscript(vm, 2, viewerFile = File(directory, "replay/${saved.id}/${restored.attachments[1]}-1-image.jpg"))
                 check(provider.count == 0)
                 check(library.load().records.all { it.deleted })
                 main { vm.draft("explicit after restart"); vm.send() }; done()
@@ -150,10 +220,20 @@ class ImageInferenceInstrumentation : Instrumentation() {
                 return
             }
             phase = "native-fixtures"
-            val bitmap = Bitmap.createBitmap(16, 12, Bitmap.Config.ARGB_8888)
-            Canvas(bitmap).drawColor(Color.rgb(30, 140, 160))
+            val bitmap = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)
+            Canvas(bitmap).apply {
+                drawColor(Color.rgb(30, 140, 160))
+                drawCircle(180f, 160f, 60f, android.graphics.Paint().apply { color = Color.YELLOW })
+            }
             val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
             bitmap.recycle()
+            checkNotNull(decodeSentImage(bytes)).recycle()
+            check(decodeSentImage(ByteArray(ImageLimits.MAX_IMAGE_BYTES + 1)) == null)
+            check(decodeSentImage(byteArrayOf(1, 2, 3)) == null)
+            val wide = Bitmap.createBitmap(ImageLimits.MAX_EDGE + 1, 1, Bitmap.Config.ARGB_8888)
+            val oversized = ByteArrayOutputStream().also { wide.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            wide.recycle()
+            check(decodeSentImage(oversized.toByteArray()) == null)
             val ids = library.importBatch(3) { AndroidImages.normalize(bytes) }.records.map { it.id }
             phase = "one-image-send"
             select(ids.take(1)); check(provider.count == 0)
