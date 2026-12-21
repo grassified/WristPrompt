@@ -474,7 +474,8 @@ class InferenceViewModel internal constructor(
             !historyOwnerCurrent(scope)
         ) return
         historyScope = scope
-        mutableHistory.value = ConversationHistory(entries)
+        val session = history.value.session?.takeIf { it.scope == scope } ?: HistorySession(scope)
+        mutableHistory.value = ConversationHistory(entries, session = session)
         if (restoreOnStartup) {
             restoreOnStartup = false
             val latest = try { entries.firstOrNull()?.let { store.load(it.key) } }
@@ -493,6 +494,14 @@ class InferenceViewModel internal constructor(
             }
         }
     }
+    internal fun currentHistorySession(): HistorySession? {
+        val access = accounts.value
+        if (cleared || routeSwitching.value || access != observedAccess || !routeMatches(access)) return null
+        return history.value.session?.takeIf {
+            it.scope == historyScope && it.scope.route == access.route && historyOwnerCurrent(it.scope)
+        }
+    }
+
     fun refreshHistory() {
         if (!routeMatches(accounts.value) || accounts.value != observedAccess) return
         if (routeSwitching.value || chat.value.busy || operation?.isActive == true) {
@@ -683,8 +692,8 @@ class InferenceViewModel internal constructor(
                     if (run == epoch) {
                         writer = activeWriter
                         val entry = activeWriter.entry.summary()
-                        mutableHistory.value = ConversationHistory(
-                            listOf(entry) + history.value.entries.filter { it.id != entry.id },
+                        mutableHistory.value = history.value.copy(loading = false, error = null,
+                            entries = listOf(entry) + history.value.entries.filter { it.id != entry.id },
                         )
                     }
                 }
