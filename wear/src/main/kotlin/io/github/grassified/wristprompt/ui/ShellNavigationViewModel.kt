@@ -2,6 +2,8 @@ package io.github.grassified.wristprompt.ui
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
+import io.github.grassified.wristprompt.openai.HistorySession
+import java.util.UUID
 
 internal enum class Surface {
     CHAT, COMPOSER, PROMPTS, IMAGES, MENU, HISTORY, MODELS, OPENROUTER_CATALOG, CONNECTION, SETTINGS, DETAILS, PROOF, OUTPUT,
@@ -14,6 +16,19 @@ internal class ShellNavigationViewModel(initialSurface: Surface = Surface.CHAT) 
     val latestVisible = mutableStateOf(false)
     val latestRequests = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     fun latest() { latestRequests.tryEmit(Unit) }
+    private val pendingHistory = mutableStateOf<HistoryInput?>(null)
+    val historyInput get() = pendingHistory.value
+
+    fun beginHistoryInput(session: HistorySession, renameId: String?) {
+        if (historyInput?.session !== session) pendingHistory.value = HistoryInput(session, renameId)
+    }
+
+    fun consumeHistoryInput(request: HistoryInput, current: HistorySession?): Boolean {
+        if (historyInput !== request) return false
+        pendingHistory.value = null
+        return request.session === current
+    }
+
     val inputPending = mutableStateOf(false)
     private var welcomePosition: ReadingPosition? = null
     private val parents = mutableListOf<Surface>()
@@ -47,3 +62,15 @@ internal class ShellNavigationViewModel(initialSurface: Surface = Surface.CHAT) 
 }
 
 internal data class ReadingPosition(val index: Int, val offset: Int)
+
+/** The registry key survives rotation only with this in-memory request. */
+internal class HistoryInput(val session: HistorySession, val renameId: String?) {
+    val registryKey = "history-" + UUID.randomUUID()
+    private var launched = false
+
+    fun claimLaunch(): Boolean {
+        if (launched) return false
+        launched = true
+        return true
+    }
+}

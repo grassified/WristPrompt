@@ -4,7 +4,7 @@ import android.app.Activity
 import android.app.RemoteInput
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -32,37 +32,43 @@ internal fun HistoryScreen(proof: InferenceViewModel, navigation: ShellNavigatio
         session?.results(history.entries, query).orEmpty()
     }
     val selected = entries.firstOrNull { it.id == selectedId }
-    var pending by remember(session) { mutableStateOf(false) }
-    var renameId by remember(session) { mutableStateOf<String?>(null) }
-    val input = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val id = renameId
-        val current = proof.currentHistorySession()
-        val valid = pending && session != null && session === current
-        pending = false
-        renameId = null
-        if (valid && result.resultCode == Activity.RESULT_OK) {
-            val text = result.data?.let(RemoteInput::getResultsFromIntent)?.getCharSequence(CHAT_INPUT_KEY)
-            if (text != null) {
-                if (id != null) proof.renameChat(id, text.toString())
+    val request = navigation.historyInput
+    val pending = request != null && request.session === session
+    val registry = checkNotNull(LocalActivityResultRegistryOwner.current).activityResultRegistry
+    if (request != null) {
+        // Re-register the original callback on rotation. Never restore a binding from saved state.
+        DisposableEffect(registry, request, session) {
+            val launcher = registry.register(request.registryKey, ActivityResultContracts.StartActivityForResult()) { result ->
+                val current = proof.currentHistorySession()
+                if (!navigation.consumeHistoryInput(request, current) || current !== session ||
+                    result.resultCode != Activity.RESULT_OK
+                ) return@register
+                val text = result.data?.let(RemoteInput::getResultsFromIntent)
+                    ?.getCharSequence(CHAT_INPUT_KEY) ?: return@register
+                if (request.renameId != null) proof.renameChat(request.renameId, text.toString())
                 else {
-                    val value = session?.searchInput(current, text)
+                    val value = request.session.searchInput(current, text)
                     if (value == null) inputError = "Search with up to $MAX_HISTORY_QUERY characters."
                     else query = value
                 }
             }
+            if (!pending || request.session !== proof.currentHistorySession()) {
+                navigation.consumeHistoryInput(request, null)
+            } else if (request.claimLaunch()) {
+                try {
+                    launcher.launch(chatInputIntent(if (request.renameId == null) "Search chat titles" else "Chat name"))
+                } catch (_: ActivityNotFoundException) {
+                    navigation.consumeHistoryInput(request, null)
+                    inputError = "Text input is unavailable. Try again later."
+                }
+            }
+            onDispose { launcher.unregister() }
         }
     }
     fun launchInput(id: String? = null) {
         if (pending || session == null || session !== proof.currentHistorySession()) return
-        pending = true
-        renameId = id
         inputError = null
-        try { input.launch(chatInputIntent(if (id == null) "Search chat titles" else "Chat name")) }
-        catch (_: ActivityNotFoundException) {
-            pending = false
-            renameId = null
-            inputError = "Text input is unavailable. Try again later."
-        }
+        navigation.beginHistoryInput(session, id)
     }
     val scroll = rememberShellScroll(navigation, Surface.HISTORY)
     var initial by remember { mutableStateOf(true) }
