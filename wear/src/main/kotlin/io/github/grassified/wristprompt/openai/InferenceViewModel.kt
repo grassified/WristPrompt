@@ -84,6 +84,16 @@ class InferenceViewModel internal constructor(
             scope.takeIf { historyOwnerCurrent(it) && accounts.value.route == it.route }
         } else scope.takeIf { catalogScope == it && prepared?.let(::compatible) == true }
     }
+    internal fun setFavorite(store: ModelFavorites, scope: HistoryScope, id: String, favorite: Boolean,
+        onFailure: () -> Unit = {}): Job? {
+        if (currentFavoriteScope() != scope) return null
+        return viewModelScope.launch {
+            try { store.set(scope, id, favorite) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { onFailure() }
+        }
+    }
+
     private var writer: ConversationWriter? = null
     private val mutableHistory = MutableStateFlow(ConversationHistory())
     val history = mutableHistory.asStateFlow()
@@ -144,9 +154,9 @@ class InferenceViewModel internal constructor(
             ) return
             openRouterHistoryGeneration = generation
             val scope = HistoryScope(owner, InferenceRoute.OPENROUTER_API_KEY)
+            if (!historyOwnerCurrent(scope)) return
+            mutableFavoriteScope.value = scope
             resolveHistory(scope, run)
-            if (run == epoch && historyScope == scope && historyOwnerCurrent(scope) &&
-                accounts.value == access && routeMatches(access)) mutableFavoriteScope.value = scope
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

@@ -4,14 +4,12 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.grassified.wristprompt.openai.InferenceViewModel
 import io.github.grassified.wristprompt.storage.ModelFavorites
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.Text
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 internal fun <T> favoritesFirst(models: List<T>, favorites: Set<String>, id: (T) -> String): List<T> {
     val (saved, remaining) = models.partition { id(it) in favorites }
@@ -38,15 +36,9 @@ internal fun rememberFavoritePicker(proof: InferenceViewModel, store: ModelFavor
                 .catch { emit(null) }
         }
         val ids = models?.collectAsStateWithLifecycle(initialValue = null)?.value
-        val coroutine = rememberCoroutineScope()
         FavoritePicker(ids.takeUnless { failed }, managing && ids != null && !failed, { managing = !managing }) { id, favorite ->
             if (scope != null && store != null && proof.currentFavoriteScope() == scope && ids != null && !failed) {
-                coroutine.launch {
-                    if (proof.currentFavoriteScope() != scope) return@launch
-                    try { store.set(scope, id, favorite) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { failed = true }
-                }
+                proof.setFavorite(store, scope, id, favorite) { failed = true }
             }
         }
     }
