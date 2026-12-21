@@ -23,6 +23,7 @@ import io.github.grassified.wristprompt.bridge.WatchAuthBridge
 import io.github.grassified.wristprompt.bridge.WearConnectivity
 import io.github.grassified.wristprompt.storage.HostIdRepository
 
+private val Context.modelFavoritesStore by preferencesDataStore(name = "model_favorites")
 private val Context.routeStore by preferencesDataStore(name = "active_route")
 
 private val Context.installationStore by preferencesDataStore(name = "installation")
@@ -30,6 +31,7 @@ private val Context.installationStore by preferencesDataStore(name = "installati
 private val Context.syncedPresetStore by preferencesDataStore(name = "synced_prompt_presets")
 
 class WristPromptApplication : Application() {
+    internal val modelFavorites by lazy { io.github.grassified.wristprompt.storage.ModelFavorites(modelFavoritesStore) }
     val presets by lazy { io.github.grassified.wristprompt.presets.SyncedPresetStore(syncedPresetStore) }
     val presetSync by lazy { io.github.grassified.wristprompt.presets.WatchPresetSync(connectivity, presets) }
     val images by lazy { io.github.grassified.wristprompt.images.ImageFileStore(java.io.File(noBackupFilesDir, "image_library_v1")) }

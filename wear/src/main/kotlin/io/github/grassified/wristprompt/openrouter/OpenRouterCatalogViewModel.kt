@@ -95,6 +95,9 @@ internal class OpenRouterCatalogViewModel(
 
     fun searchToken(): Long = operation
 
+    fun isDiscovered(id: String): Boolean = canInteract() &&
+        (state.value.result as? PublicCatalogResult.Loaded)?.candidates?.any { it.id == id } == true
+
     fun chooseModel(id: String) {
         showModel(id)
         if (integratesProviders) selectCandidate(id)

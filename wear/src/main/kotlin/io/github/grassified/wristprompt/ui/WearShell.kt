@@ -77,7 +77,7 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
     WearShellContent(accounts, bridge, key, setup, changing, proof,
         ConnectionActions(auth::start, auth::select, auth::signOut, auth::confirmPlanNotice,
             settings::request, settings::remove), presets = presets, photos = photos, openRouter = openRouter,
-        openRouterCatalog = catalog)
+        openRouterCatalog = catalog, modelFavorites = (context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication).modelFavorites)
 }
 
 internal data class ConnectionActions(
@@ -96,6 +96,7 @@ internal fun WearShellContent(
     photos: io.github.grassified.wristprompt.images.WatchImagesViewModel? = null,
     openRouter: OpenRouterKeySettingsViewModel? = null,
     openRouterCatalog: OpenRouterCatalogViewModel? = null,
+    modelFavorites: io.github.grassified.wristprompt.storage.ModelFavorites? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appVersion = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
@@ -107,6 +108,7 @@ internal fun WearShellContent(
         initializer { ShellNavigationViewModel(initialSurface) }
     })
     val surface by navigation.surface
+    val favorites = androidx.compose.runtime.key(surface) { rememberFavoritePicker(proof, modelFavorites) }
     val composer = remember(proof) { ComposerInteraction(proof) }
     // Marker stays in the retained owner; a fresh process has neither marker nor token.
     var inputPending by navigation.inputPending
@@ -227,7 +229,7 @@ internal fun WearShellContent(
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
                     surface in setOf(Surface.MODELS, Surface.OPENROUTER_CATALOG) && catalogRoute && openRouterCatalog != null ->
-                        OpenRouterCatalogScreen(openRouterCatalog, back)
+                        OpenRouterCatalogScreen(openRouterCatalog, back, favorites)
                     else -> ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, surface)) {
                         action("Back", onClick = back)
 
@@ -290,7 +292,13 @@ internal fun WearShellContent(
                                 val catalog = ui.recovery ?: modelCatalogPresentation(state)
                                 catalog?.let { item { ShellText(it.text) } }
                                 if (state.mode == activeMode && (routeState == null || state.modeRevision == routeState.selection?.revision)) {
-                                    modelItems(state.models, state.selectedSlug,
+                                    favoriteMode(favorites)
+                                    val ordered = favoritesFirst(state.models, favorites.ids.orEmpty(), AiModel::slug)
+                                    if (favorites.managing) {
+                                        favoriteActions(FavoritePicker(favorites.ids, true, favorites.changeMode) { id, saved ->
+                                            if (proof.state.value.models.any { it.slug == id }) favorites.set(id, saved)
+                                        }, state.models.map { it.slug to modelRowName(it) })
+                                    } else modelItems(ordered, state.selectedSlug,
                                         enabled = ui.proofAvailable && !state.busy && !chatBusy && !state.thinkingSaving, onSelect = proof::select)
                                     thinkingItems(state, enabled = ui.proofAvailable && !state.busy && !chatBusy,
                                         onSelect = proof::selectThinking)

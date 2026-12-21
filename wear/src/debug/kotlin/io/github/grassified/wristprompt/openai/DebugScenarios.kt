@@ -36,7 +36,7 @@ internal enum class DebugScenario {
 }
 
 /** No Context, persistent repository, preference store, HTTP client or credential record. */
-internal class DebugScenarios(val scenario: DebugScenario) {
+internal class DebugScenarios(val scenario: DebugScenario, favoriteFixture: Boolean = false) {
     val mode = if (scenario in setOf(DebugScenario.API_KEY_CONFIGURED, DebugScenario.ERROR_401_API_KEY, DebugScenario.API_KEY_WATCH_ONLY, DebugScenario.ERROR_API_LIMIT))
         CredentialMode.OPENAI_API_KEY else CredentialMode.CHATGPT_PLAN
     private val reauth = scenario == DebugScenario.REAUTH_REQUIRED_PHONE_ABSENT
@@ -215,7 +215,7 @@ internal class DebugScenarios(val scenario: DebugScenario) {
             completions++; onEvent(ResponseEvent.Completed(text))
         }
     }
-    private val historyStore = when (scenario) {
+    private val historyStore = if (favoriteFixture) DebugHistoryStore(empty = true) else when (scenario) {
         DebugScenario.SAVED_CHATS_HISTORY -> DebugHistoryStore()
         DebugScenario.READ_ONLY_HISTORY -> DebugHistoryStore(readOnly = true)
         else -> null
