@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.grassified.wristprompt.openai.InferenceViewModel
+import io.github.grassified.wristprompt.openai.MAX_HISTORY_QUERY
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -21,27 +22,71 @@ internal fun HistoryScreen(proof: InferenceViewModel, navigation: ShellNavigatio
         .collectAsStateWithLifecycle(initialValue = false)
     val inference by proof.state.collectAsStateWithLifecycle()
     val busy = chatBusy || inference.busy || history.loading
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var deleteConfirmation by remember { mutableStateOf(false) }
-    var renameId by remember { mutableStateOf<String?>(null) }
-    var inputError by remember { mutableStateOf(false) }
-    val selected = history.entries.firstOrNull { it.id == selectedId }
-    val renameInput = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val id = renameId; renameId = null
-        val title = if (result.resultCode == Activity.RESULT_OK)
-            result.data?.let(RemoteInput::getResultsFromIntent)?.getCharSequence(CHAT_INPUT_KEY)?.toString() else null
-        if (id != null && title != null) proof.renameChat(id, title)
+    val switching by proof.routeSwitching.collectAsStateWithLifecycle()
+    val session = history.session?.takeIf { !switching && it === proof.currentHistorySession() }
+    var query by remember(session) { mutableStateOf("") }
+    var selectedId by remember(session) { mutableStateOf<String?>(null) }
+    var deleteConfirmation by remember(session) { mutableStateOf(false) }
+    var inputError by remember(session) { mutableStateOf<String?>(null) }
+    val entries = remember(session, history.entries, query) {
+        session?.results(history.entries, query).orEmpty()
+    }
+    val selected = entries.firstOrNull { it.id == selectedId }
+    var pending by remember(session) { mutableStateOf(false) }
+    var renameId by remember(session) { mutableStateOf<String?>(null) }
+    val input = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val id = renameId
+        val current = proof.currentHistorySession()
+        val valid = pending && session != null && session === current
+        pending = false
+        renameId = null
+        if (valid && result.resultCode == Activity.RESULT_OK) {
+            val text = result.data?.let(RemoteInput::getResultsFromIntent)?.getCharSequence(CHAT_INPUT_KEY)
+            if (text != null) {
+                if (id != null) proof.renameChat(id, text.toString())
+                else {
+                    val value = session?.searchInput(current, text)
+                    if (value == null) inputError = "Search with up to $MAX_HISTORY_QUERY characters."
+                    else query = value
+                }
+            }
+        }
+    }
+    fun launchInput(id: String? = null) {
+        if (pending || session == null || session !== proof.currentHistorySession()) return
+        pending = true
+        renameId = id
+        inputError = null
+        try { input.launch(chatInputIntent(if (id == null) "Search chat titles" else "Chat name")) }
+        catch (_: ActivityNotFoundException) {
+            pending = false
+            renameId = null
+            inputError = "Text input is unavailable. Try again later."
+        }
+    }
+    val scroll = rememberShellScroll(navigation, Surface.HISTORY)
+    var initial by remember { mutableStateOf(true) }
+    LaunchedEffect(query, selected?.id) {
+        if (!initial) scroll.scrollToItem(0)
+        initial = false
     }
     BackHandler(enabled = selected != null) { selectedId = null; deleteConfirmation = false }
-    ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, Surface.HISTORY)) {
+    ShellList(Modifier.fillMaxSize(), scroll) {
         item { ShellText("Chats", heading = true) }
         action("New Chat") { proof.newChat(); navigation.chatPosition = null; navigation.open(Surface.CHAT) }
         if (history.loading) item { ShellText("Loading chats…") }
         history.error?.let { error -> item { ShellText(error) } }
-        if (inputError) item { ShellText("Text input is unavailable. Try renaming again later.") }
+        inputError?.let { error -> item { ShellText(error) } }
         if (selected == null) {
-            if (history.entries.isEmpty() && !history.loading) item { ShellText("No saved chats for this account.") }
-            history.entries.forEach { entry ->
+            action("Search chat titles", session != null && !history.loading && !pending) { launchInput() }
+            if (query.isNotEmpty()) {
+                item { ShellText("Search: $query") }
+                action("Clear search") { query = ""; inputError = null }
+            }
+            if (entries.isEmpty() && !history.loading && history.error == null) {
+                item { ShellText(if (query.isEmpty()) "No saved chats for this account." else "No matching chats.") }
+            }
+            entries.forEach { entry ->
                 action(entry.title) { selectedId = entry.id; deleteConfirmation = false }
             }
             action("Refresh", !history.loading) { proof.refreshHistory() }
@@ -57,11 +102,7 @@ internal fun HistoryScreen(proof: InferenceViewModel, navigation: ShellNavigatio
                 action("Open chat", !busy) { proof.openChat(selected.id) {
                     if (navigation.surface.value == Surface.HISTORY) { navigation.chatPosition = null; navigation.open(Surface.CHAT) }
                 } }
-                action("Rename", !busy) {
-                    renameId = selected.id; inputError = false
-                    try { renameInput.launch(chatInputIntent("Chat name")) }
-                    catch (_: ActivityNotFoundException) { renameId = null; inputError = true }
-                }
+                action("Rename", !busy && !pending) { launchInput(selected.id) }
                 action("Delete", !busy) { deleteConfirmation = true }
                 action("Back to chats") { selectedId = null }
             }
