@@ -101,7 +101,11 @@ class ConversationImages(
         }
     }
     /** Read only the conversation's committed private copy; never consult the library. */
-    suspend fun thumbnail(database: ConversationStore, key: ConversationKey, messageId: Long, id: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun thumbnail(database: ConversationStore, key: ConversationKey, messageId: Long, id: String): ByteArray =
+        sentContent(database, key, messageId, id).thumbnail
+
+    internal suspend fun sentContent(database: ConversationStore, key: ConversationKey, messageId: Long,
+        id: String): ImageContent = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
                 require(key.supportsReplay && ImageLimits.validId(id))
@@ -111,7 +115,7 @@ class ConversationImages(
                 val chat = key.id
                 require(File(root, "$chat/catalog.json").isFile)
                 val content = store(chat).content(id)
-                validate(content.record(id), content).thumbnail
+                validate(content.record(id), content)
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) { throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE) }
         }

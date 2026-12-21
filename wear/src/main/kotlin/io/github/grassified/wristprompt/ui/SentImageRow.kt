@@ -3,6 +3,7 @@ package io.github.grassified.wristprompt.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -17,11 +18,15 @@ import kotlinx.coroutines.*
 @Composable
 internal fun SentImageRow(proof: InferenceViewModel, reference: SentImageReference) {
     val scope by proof.sentImageScope.collectAsState()
-    key(scope, reference) { SentThumbnail(proof, reference, scope) }
+    key(proof, scope, reference) {
+        var open by remember { mutableStateOf(false) }
+        SentThumbnail(proof, reference, scope) { open = true }
+        if (open) SentImageViewer(proof, reference, scope) { open = false }
+    }
 }
 
 @Composable
-private fun SentThumbnail(proof: InferenceViewModel, reference: SentImageReference, scope: Long) {
+private fun SentThumbnail(proof: InferenceViewModel, reference: SentImageReference, scope: Long, open: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(null, proof, reference) {
         value = try {
@@ -35,18 +40,40 @@ private fun SentThumbnail(proof: InferenceViewModel, reference: SentImageReferen
         ShellText("Photo ${reference.position}")
         val image = bitmap
         if (image != null) Image(image.asImageBitmap(), "Sent photo ${reference.position}",
-            Modifier.fillMaxWidth().height(96.dp), contentScale = ContentScale.Fit)
+            Modifier.fillMaxWidth().height(96.dp).clickable(onClickLabel = "Open photo", onClick = open), contentScale = ContentScale.Fit)
         else ShellText(if (loaded) "Photo unavailable" else "Loading photo…")
     }
 }
 
+// Dialog-local state drops the bitmap and cancels pending work on dismissal or owner replacement.
+// Compose may still draw a submitted frame, so leave reclamation of displayed pixels to Android.
+@Composable
+private fun SentImageViewer(proof: InferenceViewModel, reference: SentImageReference, scope: Long, close: () -> Unit) {
+    var loading by remember { mutableStateOf(true) }
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(Unit) {
+        bitmap = try {
+            proof.viewSentImage(reference.message, reference.attachmentId, scope, ::decodeSentImage)
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { null }
+        loading = false
+    }
+    val image = bitmap
+    ImageViewer(image, reference.attachmentId, image?.width ?: 1, image?.height ?: 1,
+        "Fullscreen photo ${reference.position}", close, loading, viewportHeight = 0.56f)
+}
+
+internal fun decodeSentImage(bytes: ByteArray) = decodeJpeg(bytes, ImageLimits.MAX_IMAGE_BYTES, ImageLimits.MAX_EDGE)
+
+internal fun decodeSentThumbnail(bytes: ByteArray) = decodeJpeg(bytes, ImageLimits.MAX_THUMB_BYTES, ImageLimits.THUMB_EDGE)
+
 /** Bounds are checked before allocation even when local metadata passed integrity checks. */
-internal fun decodeSentThumbnail(bytes: ByteArray): Bitmap? {
-    if (bytes.isEmpty() || bytes.size > ImageLimits.MAX_THUMB_BYTES) return null
+private fun decodeJpeg(bytes: ByteArray, limit: Int, edge: Int): Bitmap? {
+    if (bytes.isEmpty() || bytes.size > limit) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outMimeType != "image/jpeg" || bounds.outWidth !in 1..ImageLimits.THUMB_EDGE ||
-        bounds.outHeight !in 1..ImageLimits.THUMB_EDGE) return null
+    if (bounds.outMimeType != "image/jpeg" || bounds.outWidth !in 1..edge ||
+        bounds.outHeight !in 1..edge) return null
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
         inScaled = false; inPreferredConfig = Bitmap.Config.ARGB_8888
     })

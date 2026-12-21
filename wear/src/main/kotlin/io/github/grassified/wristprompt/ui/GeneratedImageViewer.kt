@@ -58,22 +58,28 @@ internal fun GeneratedImageRow(proof: InferenceViewModel, image: GeneratedAttach
 @Composable
 internal fun GeneratedImageViewer(proof: InferenceViewModel, image: GeneratedAttachment, close: () -> Unit) {
     val bitmap = generatedBitmap(proof, image, false)
-    var viewport by remember(image.id) { mutableStateOf(ImageViewport()) }
+    ImageViewer(bitmap, image.id, image.width, image.height, "Generated image", close)
+}
+
+@Composable
+internal fun ImageViewer(bitmap: Bitmap?, id: String, widthPx: Int, heightPx: Int, description: String,
+    close: () -> Unit, loading: Boolean = false, viewportHeight: Float = 0.64f) {
+    var viewport by remember(id) { mutableStateOf(ImageViewport()) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             // Inscribed round-screen area keeps the complete aspect-fit image visible at 1x.
-            Box(Modifier.fillMaxWidth(0.70f).fillMaxHeight(0.64f).clipToBounds()
+            Box(Modifier.fillMaxWidth(0.70f).fillMaxHeight(viewportHeight).clipToBounds()
                 .onSizeChanged { size = it }
                 .semantics { contentDescription = "Image viewer"; stateDescription = "Zoom ${viewport.scale}x; pan ${viewport.x}, ${viewport.y}" }
-                .pointerInput(image.id, size) {
+                .pointerInput(id, size, widthPx, heightPx) {
                     detectTransformGestures { centroid, pan, zoom, _ ->
                         viewport = viewport.transform(zoom, pan.x, pan.y, centroid.x - size.width / 2f,
-                            centroid.y - size.height / 2f, size.width.toFloat(), size.height.toFloat(), image.width, image.height)
+                            centroid.y - size.height / 2f, size.width.toFloat(), size.height.toFloat(), widthPx, heightPx)
                     }
                 }, contentAlignment = Alignment.Center) {
-                if (bitmap == null) Text("Image unavailable", modifier = Modifier.fillMaxWidth())
-                else Image(bitmap.asImageBitmap(), "Generated image", modifier = Modifier.fillMaxSize().graphicsLayer {
+                if (bitmap == null) Text(if (loading) "Loading…" else "Image unavailable", modifier = Modifier.fillMaxWidth())
+                else Image(bitmap.asImageBitmap(), description, modifier = Modifier.fillMaxSize().graphicsLayer {
                     scaleX = viewport.scale; scaleY = viewport.scale
                     translationX = viewport.x; translationY = viewport.y
                 }, contentScale = ContentScale.Fit)

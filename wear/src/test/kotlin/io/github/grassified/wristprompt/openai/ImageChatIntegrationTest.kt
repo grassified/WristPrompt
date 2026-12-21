@@ -216,6 +216,7 @@ class ImageChatIntegrationTest {
         val store = Store(); val provider = Provider(); val selected = ids(3)
         val vm = create(store, provider); select(vm, selected); send(vm); completed(vm)
         val first = vm.chat.value.messages.first()
+        val originals = selected.map { library.content(it).image }
         val expected = selected.map { library.content(it).thumbnail }
         selected.forEach { library.delete(it) }
         selected.forEachIndexed { index, id -> assertArrayEquals(expected[index], vm.sentThumbnail(first, id)) }
@@ -225,7 +226,14 @@ class ImageChatIntegrationTest {
         withContext(main) { fresh.openChat(store.entries.keys.single()) { opened.complete(Unit) } }
         withTimeout(5000) { opened.await() }
         val restored = fresh.chat.value.messages.first()
-        selected.forEachIndexed { index, id -> assertArrayEquals(expected[index], fresh.sentThumbnail(restored, id)) }
+        selected.forEachIndexed { index, id ->
+            assertArrayEquals(expected[index], fresh.sentThumbnail(restored, id))
+            assertArrayEquals(originals[index], fresh.viewSentImage(restored, id, fresh.sentImageScope.value) { it })
+        }
+        val entry = store.entries.values.single()
+        store.delete(entry.key, entry.revision)
+        val deleted = runCatching { fresh.viewSentImage(restored, selected.first(), fresh.sentImageScope.value) { it } }
+        assertEquals(ApiProblem.IMAGE_UNAVAILABLE, (deleted.exceptionOrNull() as? ApiFailure)?.problem)
         assertEquals(1, provider.inputs.size)
     }
 
@@ -242,6 +250,8 @@ class ImageChatIntegrationTest {
                 else -> base.resolve("$id-1-image.jpg").delete()
             }
             assertNotNull(library.content(id))
+            val full = runCatching { vm.viewSentImage(message, id, vm.sentImageScope.value) { it } }
+            assertEquals(ApiProblem.IMAGE_UNAVAILABLE, (full.exceptionOrNull() as? ApiFailure)?.problem)
             try { vm.sentThumbnail(message, id); fail("Damaged conversation must be unavailable") }
             catch (failure: ApiFailure) { assertEquals(ApiProblem.IMAGE_UNAVAILABLE, failure.problem); assertNull(failure.cause) }
             assertEquals(1, provider.inputs.size)
@@ -285,6 +295,23 @@ class ImageChatIntegrationTest {
             withContext(main) { vm.newChat() }
         } finally { release.countDown() }
         assertTrue(read.await()); assertEquals(1, provider.inputs.size)
+    }
+
+    @Test fun viewerDropsDecodedResultAfterChatReplacement() = runBlocking {
+        val provider = Provider()
+        val vm = create(Store(), provider)
+        val selected = ids(1)
+        select(vm, selected); send(vm); completed(vm)
+        val message = vm.chat.value.messages.first()
+        val scope = vm.sentImageScope.value
+        val result = runCatching {
+            vm.viewSentImage(message, selected.single(), scope) {
+                runBlocking(main) { vm.newChat() }
+                it
+            }
+        }
+        assertEquals(ApiProblem.IMAGE_UNAVAILABLE, (result.exceptionOrNull() as? ApiFailure)?.problem)
+        assertEquals(1, provider.inputs.size)
     }
 
     @Test fun unsupportedCapabilityAndMissingFilesPreserveExactDraftAndSelectionWithZeroRequests() = runBlocking {

@@ -211,6 +211,10 @@ class OpenRouterImageProtocolTest {
             withContext(main) { vm.openChat(initial.id) { opened.complete(Unit) } }
             withTimeout(5000) { opened.await() }
             assertTrue(vm.sentThumbnail(message, ids.first()).isNotEmpty())
+            val current = vm.chat.value.messages.first()
+            ids.forEach { id -> assertTrue(vm.viewSentImage(current, id, vm.sentImageScope.value) { it.isNotEmpty() }) }
+            val expired = runCatching { vm.viewSentImage(current, ids.first(), oldScope) { it } }
+            assertEquals(ApiProblem.IMAGE_UNAVAILABLE, (expired.exceptionOrNull() as? ApiFailure)?.problem)
             val stale = runCatching { vm.sentThumbnail(message, ids.first(), oldScope) }.exceptionOrNull()
             assertEquals(ApiProblem.IMAGE_UNAVAILABLE, (stale as? ApiFailure)?.problem)
 
