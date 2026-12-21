@@ -72,7 +72,8 @@ internal fun ImageViewer(bitmap: Bitmap?, id: String, widthPx: Int, heightPx: In
             Box(Modifier.fillMaxWidth(0.70f).fillMaxHeight(viewportHeight).clipToBounds()
                 .onSizeChanged { size = it }
                 .semantics { contentDescription = "Image viewer"; stateDescription = "Zoom ${viewport.scale}x; pan ${viewport.x}, ${viewport.y}" }
-                .pointerInput(id, size, widthPx, heightPx) {
+                .pointerInput(id, size, widthPx, heightPx, bitmap != null) {
+                    if (bitmap == null) return@pointerInput
                     detectTransformGestures { centroid, pan, zoom, _ ->
                         viewport = viewport.transform(zoom, pan.x, pan.y, centroid.x - size.width / 2f,
                             centroid.y - size.height / 2f, size.width.toFloat(), size.height.toFloat(), widthPx, heightPx)

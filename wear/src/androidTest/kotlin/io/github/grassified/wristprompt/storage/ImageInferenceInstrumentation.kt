@@ -124,6 +124,10 @@ class ImageInferenceInstrumentation : Instrumentation() {
         try {
             open()
             awaitNode("Image unavailable")
+            val unavailable = viewport()
+            viewerGesture(true, bounds("Image viewer"))
+            uiAutomation.waitForIdle(300, 5000)
+            check(viewport() == unavailable)
             capture("missing")
             sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             check(bounds(label) == before)
