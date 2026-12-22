@@ -430,13 +430,18 @@ private fun PrimaryControl(
             item { Button(onClick = { disclosure = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Cancel") }) }
         }
     }
-    if (action == PrimaryAction.SEND) Text(
-        if (ui.billing == "ChatGPT plan") "OpenAI · ChatGPT plan" else billingDisclosure(ui.billing),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
-        style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+    val largeFont = LocalDensity.current.fontScale > 1.2f
+    if (action == PrimaryAction.SEND) {
+        val plan = ui.billing == "ChatGPT plan"
+        val disclosureText = if (plan) "OpenAI · ChatGPT plan" else billingDisclosure(ui.billing)
+        // Keep billing pinned above Send without taking a third line from the draft at 2x.
+        Text(if (largeFont && plan) ui.billing else disclosureText,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = if (largeFont) 24.dp else 36.dp)
+                .semantics { if (largeFont && plan) contentDescription = disclosureText },
+            style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+    }
     // Latest shares the existing measured control band. Stop retains its own full tap target.
     val latest = surface == Surface.CHAT && navigation.latestVisible.value
-    val largeFont = LocalDensity.current.fontScale > 1.2f
     Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, bottom = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (latest) TextButton(onClick = navigation::latest,
