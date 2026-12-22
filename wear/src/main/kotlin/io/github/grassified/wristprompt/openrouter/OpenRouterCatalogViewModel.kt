@@ -1,5 +1,6 @@
 package io.github.grassified.wristprompt.openrouter
 
+import io.github.grassified.wristprompt.openai.LocalDiagnostics
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.auth.InferenceRoute
@@ -36,6 +37,7 @@ internal class OpenRouterCatalogViewModel(
     private val catalog: PublicModelCatalog,
     private val endpointSource: PublicEndpointSource? = null,
     private val textRoute: OpenRouterTextRoute? = null,
+    private val diagnostics: LocalDiagnostics = LocalDiagnostics(),
     private val providerDiscovery: OpenRouterProviderDiscovery? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(OpenRouterCatalogState())
@@ -79,6 +81,7 @@ internal class OpenRouterCatalogViewModel(
             if (expectedScope != currentScope()) return@launch
             val result = catalog.load()
             if (isActive && visible && request == operation && expectedScope == currentScope()) {
+                if (result is PublicCatalogResult.Failed) reportFailure(result.problem)
                 mutableState.value = mutableState.value.copy(loading = false, result = result)
                 val selected = textRoute?.availableTarget()
                 if (selected != null && (result !is PublicCatalogResult.Loaded ||
@@ -94,6 +97,9 @@ internal class OpenRouterCatalogViewModel(
     }
 
     fun searchToken(): Long = operation
+
+    fun isDiscovered(id: String): Boolean = canInteract() &&
+        (state.value.result as? PublicCatalogResult.Loaded)?.candidates?.any { it.id == id } == true
 
     fun chooseModel(id: String) {
         showModel(id)
@@ -144,6 +150,7 @@ internal class OpenRouterCatalogViewModel(
                 if (selected?.model?.id == candidate.id &&
                     (result !is OpenRouterProviders.Loaded || selected.candidate !in result.providers)
                 ) route.invalidateSelection()
+                if (result is OpenRouterProviders.Failed) reportFailure(result.problem)
                 mutableState.value = state.value.copy(providers = result, providerMetadataTime = System.currentTimeMillis())
             }
         }
@@ -206,9 +213,14 @@ internal class OpenRouterCatalogViewModel(
             if (isActive && visible && endpointOperation == request && expectedScope == currentScope() &&
                 state.value.details?.id == candidate.id
             ) {
+                if (result is EndpointDetails.Failed) reportFailure(result.problem)
                 mutableState.value = state.value.copy(endpoints = result)
             }
         }
+    }
+
+    private fun reportFailure(problem: CatalogProblem) {
+        diagnostics.catalogFailure(network = problem == CatalogProblem.NETWORK || problem == CatalogProblem.TIMEOUT)
     }
 
     private fun cancelEndpointLoad() {

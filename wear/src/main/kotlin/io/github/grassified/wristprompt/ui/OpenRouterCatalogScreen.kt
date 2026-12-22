@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.material3.Button
@@ -29,7 +31,7 @@ import io.github.grassified.wristprompt.openrouter.VISIBLE_MODEL_LIMIT
 import io.github.grassified.wristprompt.openrouter.matchingCandidates
 
 @Composable
-internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: () -> Unit) {
+internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: () -> Unit, favorites: FavoritePicker = FavoritePicker(null, false, {}, { _, _ -> })) {
     val state by model.state.collectAsStateWithLifecycle()
     val selection = model.textSelection?.collectAsStateWithLifecycle()?.value
     DisposableEffect(model) {
@@ -48,15 +50,21 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
     }
     val details = state.details
     val endpoints = state.endpoints
-    val detailsBack = if (endpoints != null) model::closeEndpoints else model::closeDetails
+    val detailsBack = when {
+        endpoints != null -> model::closeEndpoints
+        state.providerPicker -> model::closeProviders
+        else -> model::closeDetails
+    }
     BackHandler(enabled = details != null, onBack = detailsBack)
     val results = (state.result as? PublicCatalogResult.Loaded)?.candidates
-    val matches = remember(results, state.query) { matchingCandidates(results.orEmpty(), state.query) }
+    val matches = remember(results, state.query, favorites.ids) {
+        favoritesFirst(matchingCandidates(results.orEmpty(), state.query), favorites.ids.orEmpty(), PublicModelCandidate::id)
+    }
     val listScroll = remember(state.query) { TransformingLazyColumnState() }
     val detailsScroll = remember(details?.id) { TransformingLazyColumnState() }
     key(details?.id, endpoints != null, state.providerPicker) {
         val scroll = when {
-            endpoints != null -> remember { TransformingLazyColumnState() }
+            endpoints != null || state.providerPicker -> remember { TransformingLazyColumnState() }
             details != null -> detailsScroll
             else -> listScroll
         }
@@ -130,11 +138,16 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
                             matches.size > VISIBLE_MODEL_LIMIT ->
                                 item { ShellText("Showing $VISIBLE_MODEL_LIMIT of ${matches.size}. Search to narrow results.") }
                         }
-                        for (candidate in matches.take(VISIBLE_MODEL_LIMIT)) {
+                        favoriteMode(favorites)
+                        if (favorites.managing) {
+                            favoriteActions(FavoritePicker(favorites.ids, true, favorites.changeMode) { id, saved ->
+                                if (model.isDiscovered(id)) favorites.set(id, saved)
+                            }, matchingCandidates(results, state.query).take(VISIBLE_MODEL_LIMIT).map { it.id to it.name })
+                        } else for (candidate in matches.take(VISIBLE_MODEL_LIMIT)) {
                             item(key = candidate.id) {
                                 Button(
                                     onClick = { model.chooseModel(candidate.id) },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().semantics { selected = candidate.id == state.selectedId },
                                     label = { Text(candidate.name, maxLines = 3) },
                                     secondaryLabel = if (candidate.id == state.selectedId) { { Text("Selected") } } else null,
                                 )

@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -71,13 +73,14 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
             OpenRouterCatalogViewModel(app.routes.state, app.openRouterKeys.state, OpenRouterPublicCatalog(),
-                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata())
+                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata(),
+                diagnostics = proof.diagnostics)
         }
     })
     WearShellContent(accounts, bridge, key, setup, changing, proof,
         ConnectionActions(auth::start, auth::select, auth::signOut, auth::confirmPlanNotice,
             settings::request, settings::remove), presets = presets, photos = photos, openRouter = openRouter,
-        openRouterCatalog = catalog)
+        openRouterCatalog = catalog, modelFavorites = (context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication).modelFavorites)
 }
 
 internal data class ConnectionActions(
@@ -96,9 +99,15 @@ internal fun WearShellContent(
     photos: io.github.grassified.wristprompt.images.WatchImagesViewModel? = null,
     openRouter: OpenRouterKeySettingsViewModel? = null,
     openRouterCatalog: OpenRouterCatalogViewModel? = null,
+    modelFavorites: io.github.grassified.wristprompt.storage.ModelFavorites? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appVersion = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    val diagnostics = proof.diagnostics
+    LaunchedEffect(bridge, accounts.failed, accounts.expired, accounts.reauthorizationRequired, accounts.signedOut) {
+        diagnostics.observeConnection(bridge, accounts.failed, accounts.expired,
+            accounts.reauthorizationRequired, accounts.signedOut)
+    }
     val nativeState by proof.state.collectAsStateWithLifecycle()
     // Only the low-frequency busy boundary belongs to the shell. Transcript text is read in ChatScreen.
     val busySource = remember(proof) { proof.chat.map { it.busy }.distinctUntilChanged() to proof.chat.value.busy }
@@ -107,6 +116,9 @@ internal fun WearShellContent(
         initializer { ShellNavigationViewModel(initialSurface) }
     })
     val surface by navigation.surface
+    var reviewing by remember(surface) { mutableStateOf(false) }
+    val events by diagnostics.events.collectAsStateWithLifecycle()
+    val favorites = androidx.compose.runtime.key(surface) { rememberFavoritePicker(proof, modelFavorites) }
     val composer = remember(proof) { ComposerInteraction(proof) }
     // Marker stays in the retained owner; a fresh process has neither marker nor token.
     var inputPending by navigation.inputPending
@@ -189,7 +201,11 @@ internal fun WearShellContent(
         R.string.auth_request_sent, R.string.companion_unavailable, R.string.bridge_error, R.string.multiple_phones,
     )).associateWith { stringResource(it) }
     val welcome = accounts.planWelcome && activeMode == CredentialMode.CHATGPT_PLAN
-    val back = { if (pendingRoute != null) pendingRoute = null else navigation.back() }
+    val back = { when {
+        pendingRoute != null -> pendingRoute = null
+        favorites.managing -> favorites.changeMode()
+        else -> navigation.back()
+    } }
     val interaction = ShellInteraction(proof, navigation, write)
     BackHandler(enabled = welcome || surface != Surface.CHAT) {
         if (welcome) actions.confirm() else back()
@@ -227,7 +243,7 @@ internal fun WearShellContent(
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
                     surface in setOf(Surface.MODELS, Surface.OPENROUTER_CATALOG) && catalogRoute && openRouterCatalog != null ->
-                        OpenRouterCatalogScreen(openRouterCatalog, back)
+                        OpenRouterCatalogScreen(openRouterCatalog, back, favorites)
                     else -> ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, surface)) {
                         action("Back", onClick = back)
 
@@ -290,7 +306,13 @@ internal fun WearShellContent(
                                 val catalog = ui.recovery ?: modelCatalogPresentation(state)
                                 catalog?.let { item { ShellText(it.text) } }
                                 if (state.mode == activeMode && (routeState == null || state.modeRevision == routeState.selection?.revision)) {
-                                    modelItems(state.models, state.selectedSlug,
+                                    favoriteMode(favorites)
+                                    val ordered = favoritesFirst(state.models, favorites.ids.orEmpty(), AiModel::slug)
+                                    if (favorites.managing) {
+                                        favoriteActions(FavoritePicker(favorites.ids, true, favorites.changeMode) { id, saved ->
+                                            if (proof.state.value.models.any { it.slug == id }) favorites.set(id, saved)
+                                        }, state.models.map { it.slug to modelRowName(it) })
+                                    } else modelItems(ordered, state.selectedSlug,
                                         enabled = ui.proofAvailable && !state.busy && !chatBusy && !state.thinkingSaving, onSelect = proof::select)
                                     thinkingItems(state, enabled = ui.proofAvailable && !state.busy && !chatBusy,
                                         onSelect = proof::selectThinking)
@@ -324,6 +346,21 @@ internal fun WearShellContent(
                             }
                             Surface.DETAILS -> {
                                 item { ShellText("Diagnostics", heading = true) }
+                                action(if (reviewing) "Hide failures" else "Review failures") { reviewing = !reviewing }
+                                if (reviewing) {
+                                    if (events.isEmpty()) paragraphs("No recent failures")
+                                    else {
+                                        paragraphs("In memory · newest first")
+                                        events.forEach { paragraphs(it.label) }
+                                        paragraphs("Copy puts these categories on the system clipboard. Clearing leaves copied text there.")
+                                        action("Copy report") {
+                                            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(
+                                                "WristPrompt", events.redactedReport()))
+                                        }
+                                        action("Clear failures") { diagnostics.clear() }
+                                    }
+                                }
                                 action("Inference proof", !chatBusy) { navigation.open(Surface.PROOF) }
                                 ui.account?.let { paragraphs(it) }
                                 paragraphs(billingDisclosure(ui.billing))
@@ -416,13 +453,18 @@ private fun PrimaryControl(
             item { Button(onClick = { disclosure = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Cancel") }) }
         }
     }
-    if (action == PrimaryAction.SEND) Text(
-        if (ui.billing == "ChatGPT plan") "OpenAI · ChatGPT plan" else billingDisclosure(ui.billing),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
-        style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+    val largeFont = LocalDensity.current.fontScale > 1.2f
+    if (action == PrimaryAction.SEND) {
+        val plan = ui.billing == "ChatGPT plan"
+        val disclosureText = if (plan) "OpenAI · ChatGPT plan" else billingDisclosure(ui.billing)
+        // Keep billing pinned above Send without taking a third line from the draft at 2x.
+        Text(if (largeFont && plan) ui.billing else disclosureText,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = if (largeFont) 24.dp else 36.dp)
+                .semantics { if (largeFont && plan) contentDescription = disclosureText },
+            style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+    }
     // Latest shares the existing measured control band. Stop retains its own full tap target.
     val latest = surface == Surface.CHAT && navigation.latestVisible.value
-    val largeFont = LocalDensity.current.fontScale > 1.2f
     Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, bottom = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (latest) TextButton(onClick = navigation::latest,
@@ -438,7 +480,9 @@ private fun PrimaryControl(
                 { if (needsActivation) disclosure = true else interaction.send() }
             }
             PrimaryAction.STOP -> interaction::stop
-        }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+            if (action == PrimaryAction.STOP) stateDescription = state.operationDescription()
+        },
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = {
                 Text(if (action == PrimaryAction.SEND && needsActivation) "Review" else recovery?.primaryLabel(largeFont) ?: action.label)
             })
@@ -460,10 +504,11 @@ internal fun rememberShellScroll(
 }
 
 @Composable
-internal fun ShellList(modifier: Modifier, scroll: TransformingLazyColumnState, spacing: androidx.compose.ui.unit.Dp = 10.dp, content: ShellListScope.() -> Unit) {
+internal fun ShellList(modifier: Modifier, scroll: TransformingLazyColumnState, spacing: androidx.compose.ui.unit.Dp = 10.dp,
+    listModifier: Modifier = Modifier, content: ShellListScope.() -> Unit) {
     ScreenScaffold(scrollState = scroll, modifier = modifier.clipToBounds(), timeText = {},
         contentPadding = PaddingValues(top = 24.dp, bottom = 40.dp)) { padding ->
-        TransformingLazyColumn(state = scroll, modifier = Modifier.fillMaxSize(),
+        TransformingLazyColumn(state = scroll, modifier = listModifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp,
                 top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -473,13 +518,13 @@ internal fun ShellList(modifier: Modifier, scroll: TransformingLazyColumnState, 
 
 @Composable
 internal fun ShellText(text: String, heading: Boolean = false, compact: Boolean = false, paragraph: Boolean = false) {
-    Text(text, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp), textAlign = if (paragraph) TextAlign.Start else TextAlign.Center,
+    Text(text, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).semantics { if (heading) heading() }, textAlign = if (paragraph) TextAlign.Start else TextAlign.Center,
         style = if (heading) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
         maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
 }
 
 internal fun ShellListScope.action(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    item { Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }) }
+    item { Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), label = { Text(label, maxLines = 3, overflow = TextOverflow.Ellipsis) }) }
 }
 
 internal fun ShellListScope.continueAction(enabled: Boolean, onClick: () -> Unit) {

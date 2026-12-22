@@ -1,6 +1,12 @@
 package io.github.grassified.wristprompt.openrouter
 
 import androidx.lifecycle.viewModelScope
+import io.github.grassified.wristprompt.openai.LocalDiagnostics
+import io.github.grassified.wristprompt.openai.FailureEvent
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import io.github.grassified.wristprompt.storage.ModelFavorites
 import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.OpenRouterKeyLease
 import io.github.grassified.wristprompt.auth.OpenRouterKeyRepository
@@ -73,6 +79,26 @@ class OpenRouterTextIntegrationTest {
 
     private fun target() = OpenRouterTarget(model, provider, selection, 1, System.currentTimeMillis())
     private fun message(text: String) = buildJsonObject { put("role", "user"); put("content", text) }
+
+    @Test fun providerFailureIsRecordedOnceAfterSelection() = runBlocking {
+        keys.load()
+        val diagnostics = LocalDiagnostics()
+        val vm = OpenRouterCatalogViewModel(routes, keys.state, PublicModelCatalog {
+            PublicCatalogResult.Loaded(listOf(model))
+        }, textRoute = OpenRouterTextRoute(routes, keys, OpenRouterTextTransport()),
+            diagnostics = diagnostics, providerDiscovery = OpenRouterProviderDiscovery { _, _ ->
+                OpenRouterProviders.Failed(CatalogProblem.MALFORMED)
+            })
+        try {
+            withContext(main) { vm.enter() }
+            withTimeout(5000) { vm.state.first { it.result is PublicCatalogResult.Loaded } }
+            withContext(main) { vm.chooseModel(model.id) }
+            withTimeout(5000) { vm.state.first { it.providers is OpenRouterProviders.Failed } }
+            assertEquals(listOf(FailureEvent.CATALOG), diagnostics.events.value)
+        } finally {
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+        }
+    }
 
     @Test fun registryNamesJoinOnlyAuthoritativeSlugsAndCollapseVariants() = runBlocking {
         keys.load()
@@ -179,6 +205,8 @@ class OpenRouterTextIntegrationTest {
         val posted = CopyOnWriteArrayList<JsonObject>()
         val vm = makeViewModel(route(routeClient(posted)), store)
         withTimeout(5000) { vm.history.first { it.error != null } }
+        assertEquals(HistoryScope("11111111-1111-1111-1111-111111111111", selection.route),
+            withContext(main) { vm.currentFavoriteScope() })
         withContext(main) { vm.draft("Before history recovery"); vm.send() }
         assertTrue(posted.isEmpty())
         store.failList = false
@@ -188,6 +216,40 @@ class OpenRouterTextIntegrationTest {
         withTimeout(5000) { vm.chat.first { it.stage == ChatStage.COMPLETED } }
         assertEquals(1, store.saves.get())
         assertEquals(1, posted.size)
+    }
+
+    @Test fun acceptedFavoriteWritesSurvivePickerCancellationAndAccountSwitch() = runBlocking {
+        val vm = makeViewModel(route(routeClient(CopyOnWriteArrayList())), Store())
+        val scope = withContext(main) { checkNotNull(vm.currentFavoriteScope()) }
+        val data = MutableStateFlow<Preferences>(emptyPreferences())
+        var started = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        val favorites = ModelFavorites(object : DataStore<Preferences> {
+            override val data = data
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                started.complete(Unit)
+                release.await()
+                return transform(data.value).also { data.value = it }
+            }
+        })
+        for (favorite in listOf(true, false)) {
+            started = CompletableDeferred()
+            release = CompletableDeferred()
+            val picker = CoroutineScope(main + Job())
+            val accepted = CompletableDeferred<Job>()
+            picker.launch { accepted.complete(checkNotNull(vm.setFavorite(favorites, scope, FIXTURE_MODEL, favorite))) }
+            val write = withTimeout(5000) { accepted.await() }
+            picker.cancel()
+            withTimeout(5000) { started.await() }
+            if (!favorite) withContext(main) {
+                access.value = access.value.copy(route = InferenceRoute.CHATGPT_PLAN)
+                assertNull(vm.setFavorite(favorites, scope, "stale", true))
+            }
+            release.complete(Unit)
+            withTimeout(5000) { write.join() }
+            assertEquals(if (favorite) setOf(FIXTURE_MODEL) else emptySet<String>(), favorites.models(scope).first())
+            assertTrue(favorites.models(scope.copy(owner = "another-owner")).first().isEmpty())
+        }
     }
 
     @Test fun cancellationClosesTheRealSocketAndFailedTurnDoesNotPersist() = runBlocking {

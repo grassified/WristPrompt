@@ -4,12 +4,12 @@ import io.github.grassified.wristprompt.storage.*
 import java.util.UUID
 
 /** Synthetic memory store for visible history interaction; no Android files or credentials. */
-internal class DebugHistoryStore(readOnly: Boolean = false) : ConversationStore {
+internal class DebugHistoryStore(readOnly: Boolean = false, empty: Boolean = false) : ConversationStore {
     private val owner = UUID(0, 1).toString()
     private val entries = linkedMapOf<String, ConversationEntry>()
     private val deleted = mutableSetOf<String>()
     init {
-        repeat(if (readOnly) 1 else 25) { index ->
+        repeat(if (empty) 0 else if (readOnly) 1 else 25) { index ->
             val chat = ChatConversation().apply {
                 draft("Synthetic saved question ${index + 1}"); begin()
                 complete(StreamResult().apply { accept(ResponseEvent.Completed("# Saved answer ${index + 1}\n\nThis is synthetic saved conversation text.")); end() })

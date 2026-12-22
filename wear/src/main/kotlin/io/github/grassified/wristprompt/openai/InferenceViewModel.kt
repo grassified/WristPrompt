@@ -49,6 +49,7 @@ class InferenceViewModel internal constructor(
     private val routes: ActiveRouteRepository? = null,
     internal val openRouterTextRoute: OpenRouterTextRoute? = null,
 ) : ViewModel() {
+    internal val diagnostics = LocalDiagnostics()
     val routeSelection = routes?.state
     private val mutableRouteSwitching = MutableStateFlow(false)
     val routeSwitching = mutableRouteSwitching.asStateFlow()
@@ -74,6 +75,26 @@ class InferenceViewModel internal constructor(
     private var cleared = false
     private var historyScope: HistoryScope? = null
     private var catalogScope: HistoryScope? = null
+    private val mutableFavoriteScope = MutableStateFlow<HistoryScope?>(null)
+    internal val favoriteScope = mutableFavoriteScope.asStateFlow()
+
+    internal fun currentFavoriteScope(): HistoryScope? {
+        if (routeSwitching.value || accounts.value != observedAccess || !routeMatches(accounts.value)) return null
+        val scope = favoriteScope.value ?: return null
+        return if (scope.route == InferenceRoute.OPENROUTER_API_KEY) {
+            scope.takeIf { historyOwnerCurrent(it) && accounts.value.route == it.route }
+        } else scope.takeIf { catalogScope == it && prepared?.let(::compatible) == true }
+    }
+    internal fun setFavorite(store: ModelFavorites, scope: HistoryScope, id: String, favorite: Boolean,
+        onFailure: () -> Unit = {}): Job? {
+        if (currentFavoriteScope() != scope) return null
+        return viewModelScope.launch {
+            try { store.set(scope, id, favorite) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { onFailure() }
+        }
+    }
+
     private var writer: ConversationWriter? = null
     private val mutableHistory = MutableStateFlow(ConversationHistory())
     val history = mutableHistory.asStateFlow()
@@ -96,6 +117,7 @@ class InferenceViewModel internal constructor(
                 historyScope = null
                 openRouterHistoryGeneration = null
                 catalogScope = null
+                mutableFavoriteScope.value = null
                 mutableHistory.value = ConversationHistory()
                 if (!retainDraft) clearChat()
                 mutableState.value = ProofState(problem = account.problem, mode = account.mode, modeRevision = account.modeRevision)
@@ -132,7 +154,10 @@ class InferenceViewModel internal constructor(
                 route.keyState.value.generation != generation
             ) return
             openRouterHistoryGeneration = generation
-            resolveHistory(HistoryScope(owner, InferenceRoute.OPENROUTER_API_KEY), run)
+            val scope = HistoryScope(owner, InferenceRoute.OPENROUTER_API_KEY)
+            if (!historyOwnerCurrent(scope)) return
+            mutableFavoriteScope.value = scope
+            resolveHistory(scope, run)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -219,7 +244,7 @@ class InferenceViewModel internal constructor(
                     if (changed && previous != null) saveConfigurationCheckpoint(catalog, slug)
                 }
             } catch (cancelled: CancellationException) { cancelled(run); throw cancelled
-            } catch (failure: Exception) { failed(run, failure) }
+            } catch (failure: Exception) { failed(run, failure, catalog = true) }
         }
     }
     /** Only an explicit Send calls session.chat; control changes are atomic local checkpoints. */
@@ -274,6 +299,7 @@ class InferenceViewModel internal constructor(
         val run = ++epoch
         prepared = null
         catalogScope = null
+        mutableFavoriteScope.value = null
         writer?.entry?.let { conversation.readOnly(readOnlyReason(it, false)); publishChat() }
         mutableState.value = ProofState(stage = ProofStage.LOADING, mode = state.value.mode, configuration = conversation.configuration, modeRevision = state.value.modeRevision)
         launchOperation {
@@ -307,12 +333,13 @@ class InferenceViewModel internal constructor(
                     conversation.readOnly(readOnlyReason(it, canContinue(it, catalog, restored)))
                     publishChat()
                 }
+                mutableFavoriteScope.value = verifiedScope
                 mutableState.value = ProofState(ProofStage.READY, catalog.models,
                     restored, mode = catalog.credential.mode, modeRevision = catalog.credential.modeRevision, configuration = conversation.configuration,
                     thinkingNotice = if (priorModel != null && priorModel != restored && priorConfiguration.controls.isNotEmpty())
                         "Thinking level reset to Default for this model." else thinkingValidationNotice(catalog, restored))
             } catch (cancelled: CancellationException) { cancelled(run); throw cancelled
-            } catch (failure: Exception) { failed(run, failure) }
+            } catch (failure: Exception) { failed(run, failure, catalog = true) }
         }
     }
     fun test() {
@@ -448,7 +475,8 @@ class InferenceViewModel internal constructor(
             !historyOwnerCurrent(scope)
         ) return
         historyScope = scope
-        mutableHistory.value = ConversationHistory(entries)
+        val session = history.value.session?.takeIf { it.scope == scope } ?: HistorySession(scope)
+        mutableHistory.value = ConversationHistory(entries, session = session)
         if (restoreOnStartup) {
             restoreOnStartup = false
             val latest = try { entries.firstOrNull()?.let { store.load(it.key) } }
@@ -467,6 +495,14 @@ class InferenceViewModel internal constructor(
             }
         }
     }
+    internal fun currentHistorySession(): HistorySession? {
+        val access = accounts.value
+        if (cleared || routeSwitching.value || access != observedAccess || !routeMatches(access)) return null
+        return history.value.session?.takeIf {
+            it.scope == historyScope && it.scope.route == access.route && historyOwnerCurrent(it.scope)
+        }
+    }
+
     fun refreshHistory() {
         if (!routeMatches(accounts.value) || accounts.value != observedAccess) return
         if (routeSwitching.value || chat.value.busy || operation?.isActive == true) {
@@ -657,8 +693,8 @@ class InferenceViewModel internal constructor(
                     if (run == epoch) {
                         writer = activeWriter
                         val entry = activeWriter.entry.summary()
-                        mutableHistory.value = ConversationHistory(
-                            listOf(entry) + history.value.entries.filter { it.id != entry.id },
+                        mutableHistory.value = history.value.copy(loading = false, error = null,
+                            entries = listOf(entry) + history.value.entries.filter { it.id != entry.id },
                         )
                     }
                 }
@@ -688,6 +724,7 @@ class InferenceViewModel internal constructor(
                         is ConversationStorageException -> ApiProblem.CHAT_STORAGE
                         else -> ApiProblem.PROTOCOL
                     }
+                    diagnostics.failure(problem)
                     if (began) { conversation.fail(problem); publishChat() }
                     else mutableChat.value = conversation.state.copy(problem = problem, openRouter = true)
                 }
@@ -717,22 +754,32 @@ class InferenceViewModel internal constructor(
         return content
     }
 
-    /** Recheck the active display after IO so a late result cannot cross chats/accounts. */
-    suspend fun sentThumbnail(message: ChatMessage, id: String, scope: Long = sentImageScope.value): ByteArray {
-        val key = withContext(Dispatchers.Main.immediate) {
+    suspend fun sentThumbnail(message: ChatMessage, id: String, scope: Long = sentImageScope.value): ByteArray =
+        readSent(message, id, scope) { it.thumbnail }
+
+    internal suspend fun <T> viewSentImage(message: ChatMessage, id: String, scope: Long, decode: (ByteArray) -> T): T =
+        readSent(message, id, scope) { decode(it.image) }
+
+    /** Validate the canonical row before archive access and again after decoding. */
+    private suspend fun <T> readSent(message: ChatMessage, id: String, scope: Long,
+        read: (io.github.grassified.wristprompt.images.ImageContent) -> T): T {
+        fun currentKey(): ConversationKey {
             val key = writer?.entry?.key ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
             if (!ownsAttachment(key, scope) || message.role != ChatRole.USER || message.status != ChatMessageStatus.COMPLETED ||
                 id !in message.attachments || message !in conversation.state.messages)
                 throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
-            key
+            return key
         }
+        val key = withContext(Dispatchers.Main.immediate) { currentKey() }
         val store = conversationStore ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
-        val bytes = (conversationImages ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)).thumbnail(store, key, message.id, id)
+        val archive = conversationImages ?: throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
+        val result = withContext(Dispatchers.Default) { read(archive.sentContent(store, key, message.id, id)) }
         withContext(Dispatchers.Main.immediate) {
-            if (!ownsAttachment(key, scope)) throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
+            if (currentKey() != key) throw ApiFailure(ApiProblem.IMAGE_UNAVAILABLE)
         }
-        return bytes
+        return result
     }
+
     private fun send(imageGeneration: Boolean, onStarted: () -> Unit) {
         if (routeSwitching.value || operation?.isActive == true || state.value.busy) return
         val catalog = prepared?.takeIf(::compatible) ?: return
@@ -839,6 +886,7 @@ class InferenceViewModel internal constructor(
                         is ConversationStorageException -> ApiProblem.CHAT_STORAGE
                         else -> ApiProblem.PROTOCOL
                     }
+                    diagnostics.failure(problem)
                     invalidateModel(problem)
                     if (began) {
                         conversation.fail(problem)
@@ -901,6 +949,7 @@ class InferenceViewModel internal constructor(
             else writer?.entry?.let { conversation.readOnly(readOnlyReason(it, false)); publishChat() }
             prepared = null
             catalogScope = null
+            mutableFavoriteScope.value = null
             mutableState.value = ProofState(stage = ProofStage.FAILED, problem = problem, mode = state.value.mode, modeRevision = state.value.modeRevision)
         }
     }
@@ -951,7 +1000,7 @@ class InferenceViewModel internal constructor(
         operation?.cancel()
         operation = null
     }
-    private fun failed(run: Long, failure: Exception) {
+    private fun failed(run: Long, failure: Exception, catalog: Boolean = false) {
         if (run != epoch) return
         val problem = when (failure) {
             is ApiFailure -> failure.problem
@@ -960,6 +1009,7 @@ class InferenceViewModel internal constructor(
             else -> ApiProblem.PROTOCOL
         }
         invalidateModel(problem)
+        diagnostics.failure(problem, catalog)
         mutableState.update { it.copy(stage = ProofStage.FAILED, problem = problem,
             protocolDetail = (failure as? ApiFailure)?.protocolDetail
                 ?: ProtocolDetail.CLIENT_RESPONSE.takeIf { problem == ApiProblem.PROTOCOL },

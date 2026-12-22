@@ -1242,6 +1242,13 @@ rows use slug keys, native selected semantics, visible checkmark and three-line
 wrapping. Unselected rows are neutral; selected rows use muted teal. API catalogs
 continue displaying raw IDs without inferred capabilities or rankings.
 
+**v0.2.1 P1 ordering exception to D27.** The picker lists discovered
+favorites first, preserving service order within both the favorite and
+non-favorite groups. With no discovered favorites, service order is unchanged.
+Saved favorites absent from discovery stay hidden. Model identity, authoritative
+names and selected state are unchanged. Only explicit selection changes the
+chosen model. Marking a favorite does not select it.
+
 Account & Connection places explicit billing route before the separate ChatGPT
 and API controls. Settings contains installed version, memory-only conversation
 behavior and Diagnostics; engineering/proof details remain secondary. This is

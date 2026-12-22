@@ -30,6 +30,25 @@ def verify(report, scenario):
         raise RuntimeError('Completed context missing')
 
 
+def verify_rendered(device, scenario):
+    reauth = scenario == 'REAUTH_REQUIRED_PHONE_ABSENT'
+    expected = ('Sign in again to continue' if reauth else
+                'OpenAI API · API billing' if scenario == 'API_KEY_WATCH_ONLY' else 'Using ChatGPT plan')
+    # Only the connection screen can place the status below the provider controls.
+    max_swipes = 5 if reauth else 0
+    for attempt in range(max_swipes + 1):
+        if attempt:
+            device('shell', 'input', 'swipe', '225', '320', '225', '120', '425')
+        device('shell', 'uiautomator', 'dump', '/sdcard/d4d-window.xml')
+        xml = device('shell', 'cat', '/sdcard/d4d-window.xml')
+        texts = {n.get('text', '') for n in ET.fromstring(xml).iter('node')}
+        if not reauth and 'Phone unavailable' in texts:
+            raise RuntimeError('Phone absence blocked ordinary watch UI')
+        if expected in texts:
+            return
+    raise RuntimeError('Expected rendered state missing: ' + expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--install', action='store_true')
@@ -66,15 +85,7 @@ def main():
         verify(report, scenario)
         # RESUMED/VM readiness can precede the end of the Activity's visual transition.
         # The platform hierarchy dump waits for idle; verify rendered text before capturing.
-        device('shell', 'uiautomator', 'dump', '/sdcard/d4d-window.xml')
-        xml = device('shell', 'cat', '/sdcard/d4d-window.xml')
-        texts = {n.get('text', '') for n in ET.fromstring(xml).iter('node')}
-        expected_text = ('Sign in again to continue' if scenario == 'REAUTH_REQUIRED_PHONE_ABSENT' else
-                         'OpenAI API · API billing' if scenario == 'API_KEY_WATCH_ONLY' else 'Using ChatGPT plan')
-        if expected_text not in texts:
-            raise RuntimeError('Expected rendered state missing: ' + expected_text)
-        if scenario != 'REAUTH_REQUIRED_PHONE_ABSENT' and 'Phone unavailable' in texts:
-            raise RuntimeError('Phone absence blocked ordinary watch UI')
+        verify_rendered(device, scenario)
         if args.screenshots:
             args.screenshots.mkdir(parents=True, exist_ok=True)
             previous = None

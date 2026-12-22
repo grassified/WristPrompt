@@ -21,6 +21,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
@@ -160,8 +162,9 @@ internal fun ComposerScreen(
     val chat by proof.chat.collectAsStateWithLifecycle()
     val selectedPhotos by proof.imageSelection.selected.collectAsStateWithLifecycle()
     val availablePhotos = photos?.store?.images?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, Surface.COMPOSER)) {
+    val listFocus = remember { FocusRequester() }
+    ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, Surface.COMPOSER),
+        listModifier = Modifier.focusRequester(listFocus)) {
         item { ShellText("Review message", heading = true) }
         chat.readOnlyReason?.let { reason -> item { ShellText(reason) } }
         chatError(chat)?.let { error -> item { ShellText(error.text) } }
@@ -203,7 +206,7 @@ internal fun ComposerScreen(
                 value = chat.draft, onValueChange = { proof.draft(it) },
                 enabled = !chat.busy && !state.busy, maxLines = 6,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focusManager.clearFocus() }),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { listFocus.requestFocus() }),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                 textStyle = androidx.wear.compose.material3.MaterialTheme.typography.bodyMedium.copy(color = androidx.wear.compose.material3.MaterialTheme.colorScheme.onSurface),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)

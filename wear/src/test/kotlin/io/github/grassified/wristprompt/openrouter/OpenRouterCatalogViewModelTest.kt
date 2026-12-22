@@ -1,6 +1,8 @@
 package io.github.grassified.wristprompt.openrouter
 
 import androidx.lifecycle.viewModelScope
+import io.github.grassified.wristprompt.openai.LocalDiagnostics
+import io.github.grassified.wristprompt.openai.FailureEvent
 import io.github.grassified.wristprompt.auth.InferenceRoute
 import io.github.grassified.wristprompt.auth.OpenRouterKeyState
 import io.github.grassified.wristprompt.auth.RouteSelection
@@ -45,7 +47,7 @@ class OpenRouterCatalogViewModelTest {
                         requests.incrementAndGet()
                         response(request, catalogPage(listOf(catalogRow(1, name = "Café Fixture"))).toResponseBody()).build()
                     })
-                    val vm = OpenRouterCatalogViewModel(route(0), MutableStateFlow(OpenRouterKeyState(generation = 0)), catalog)
+                    val vm = OpenRouterCatalogViewModel(route(0), MutableStateFlow(OpenRouterKeyState(generation = 0)), catalog, diagnostics = LocalDiagnostics())
                     try {
                         vm.enter()
                         val loaded = withTimeout(5000) { vm.state.first { it.result is PublicCatalogResult.Loaded } }
@@ -67,6 +69,20 @@ class OpenRouterCatalogViewModelTest {
                 Dispatchers.resetMain()
             }
         }
+    }
+
+    @Test fun onlyAcceptedCatalogFailuresEnterHistory() = withFixture {
+        model.enter()
+        runCurrent()
+        model.refresh()
+        runCurrent()
+        complete(0, PublicCatalogResult.Failed(CatalogProblem.SERVICE))
+        complete(1, PublicCatalogResult.Failed(CatalogProblem.TIMEOUT))
+        model.refresh()
+        runCurrent()
+        model.leave()
+        complete(2, PublicCatalogResult.Failed(CatalogProblem.NETWORK))
+        assertEquals(listOf(FailureEvent.CATALOG_NETWORK), diagnostics.events.value)
     }
 
     @Test fun refreshAndRepeatedRouteSwitchDiscardLateResultsAndKeyboard() = withFixture {
@@ -310,7 +326,8 @@ class OpenRouterCatalogViewModelTest {
         val catalog = PublicModelCatalog { suspendCoroutine { pending += it } }
         private val endpointPending = mutableListOf<Continuation<EndpointDetails>?>()
         val endpointRequests = mutableListOf<String>()
-        val model = OpenRouterCatalogViewModel(route, key, catalog, endpointSource = { candidate ->
+        val diagnostics = LocalDiagnostics()
+        val model = OpenRouterCatalogViewModel(route, key, catalog, diagnostics = diagnostics, endpointSource = { candidate ->
             endpointRequests += candidate.id
             suspendCoroutine { endpointPending += it }
         })

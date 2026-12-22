@@ -34,6 +34,7 @@ import io.github.grassified.wristprompt.openai.InferenceViewModel
 import io.github.grassified.wristprompt.openai.OpenAiHttp
 import io.github.grassified.wristprompt.openai.OpenAiProvider
 import io.github.grassified.wristprompt.storage.SecretRecord
+import io.github.grassified.wristprompt.storage.ModelFavorites
 import io.github.grassified.wristprompt.storage.SqliteConversationStore
 import io.github.grassified.wristprompt.ui.ConnectionActions
 import io.github.grassified.wristprompt.ui.WearShellContent
@@ -59,6 +60,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 
+private val Context.fixtureFavoritesStore by preferencesDataStore("debug_openrouter_model_favorites")
 private val Context.fixtureRouteStore by preferencesDataStore("openrouter_text_fixture_route")
 internal const val FIXTURE_KEY = "sk-or-v1-WristPrompt-openrouter-text-fixture"
 internal const val FIXTURE_MODEL = "synthetic/alder"
@@ -120,7 +122,7 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
             initializer { WatchImagesViewModel(fixture.library) { true } }
             initializer {
                 OpenRouterCatalogViewModel(fixture.routes.state, fixture.keys.state, OpenRouterPublicCatalog(fixture.client()),
-                    textRoute = fixture.text, providerDiscovery = OpenRouterMetadata(fixture.client()))
+                    diagnostics = proof.diagnostics, textRoute = fixture.text, providerDiscovery = OpenRouterMetadata(fixture.client()))
             }
         })
         proof = viewModels[InferenceViewModel::class.java]
@@ -129,7 +131,8 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
         setContent {
             WristPromptTheme {
                 WearShellContent(WatchAccountState(), WatchAuthState.IDLE, ApiKeyState(), KeySetupStatus.IDLE,
-                    false, proof, ConnectionActions({}, {}, {}, {}, {}, {}), photos = photos, openRouterCatalog = models)
+                    false, proof, ConnectionActions({}, {}, {}, {}, {}, {}), photos = photos, openRouterCatalog = models,
+                    modelFavorites = fixture.favorites)
             }
         }
     }
@@ -142,6 +145,7 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
         val images = ConversationImages(File(folder, "replay"), library).takeIf { target.image }
         val routes = ActiveRouteRepository(context.fixtureRouteStore) { CredentialMode.CHATGPT_PLAN }
         val keys = OpenRouterKeyRepository(fixtureSecretRecord())
+        val favorites = ModelFavorites(context.fixtureFavoritesStore)
         fun client() = OkHttpClient.Builder().addInterceptor { chain -> fixtureNetwork(chain, target, responseMode) }
         val text = OpenRouterTextRoute(routes.state, keys, OpenRouterTextTransport(client()), inferenceAccepted = true)
         val access = MutableStateFlow(InferenceAccessState(route = null))

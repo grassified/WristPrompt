@@ -20,6 +20,14 @@ class ModelItemsTest {
         assertEquals(modelRowKey(model), modelRowKey(model.copy(displayName = "Renamed")))
         assertNotEquals(modelRowKey(model), modelRowKey(AiModel("other", "Name")))
     }
+    @Test fun favoritesPromoteOnlyDiscoveredModelsWithoutChangingNamesOrSelection() {
+        val models = listOf(AiModel("a", "First"), AiModel("b", "Second"), AiModel("c", "Third"))
+        val ordered = favoritesFirst(models, setOf("c", "missing"), AiModel::slug)
+        assertEquals(listOf(models[2], models[0], models[1]), ordered)
+        assertEquals(listOf("Third", "First", "Second"), ordered.map(::modelRowName))
+        assertEquals(models, favoritesFirst(models, emptySet(), AiModel::slug))
+        assertEquals(listOf(models[1]), favoritesFirst(listOf(models[1]), setOf("c"), AiModel::slug))
+    }
     @Test fun thousandModelsKeepServiceOrderAndUniqueIdentity() {
         val models = (1000 downTo 1).map { AiModel("slug-$it", "Name $it") }
         assertEquals(1000, models.map(::modelRowKey).toSet().size)
