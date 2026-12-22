@@ -26,9 +26,13 @@ credentials. Selected billing mode is explicit: ChatGPT plan or OpenAI API key.
 CredentialRouter never falls back based on whichever secret is available. Account,
 mode and credential generation checks reject stale actions across asynchronous work.
 
-Models are discovered for the active credential. The picker preserves service order
-and shows authoritative names plus selected state only; availability is not a promise
-of inference access. See PROJECT_SPEC.md and DECISIONS.md for protocol details.
+Models are discovered for the active credential. Under the v0.2.1 P1 exception
+to D27, the picker lists discovered favorites first and preserves service order
+within each group. Without discovered favorites, the service order is unchanged.
+Undiscovered favorites remain hidden. Favoriting preserves model identity,
+authoritative names and selected state. Changing models still requires explicit
+selection. Discovery does not guarantee inference access. See PROJECT_SPEC.md
+and DECISIONS.md for protocol details.
 
 ## Inference and chat pipeline
 
