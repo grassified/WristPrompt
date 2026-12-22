@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.1] - Proposed prerelease
+
+- Include the provider-aware migration and isolated routes from the 0.2.0
+  candidate. OpenRouter setup and browsing are available. Send remains disabled.
+- Add model favorites, local chat-title search, sent-image zoom and pan,
+  Wear accessibility improvements and in-memory failure review.
+- Check offscreen reauthorization status with bounded scrolling in the
+  phone-absence harness. Large-catalog scrolling remains uneven.
+- [Release notes](docs/RELEASE_NOTES_v0.2.1.md) · [Acceptance and open gates](docs/RELEASE_AUDIT_v0.2.1.md)
+
 ## [0.2.0] - Release candidate
 
 - Isolate provider credentials, route selection and conversation ownership.

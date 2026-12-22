@@ -1,6 +1,6 @@
 """Acceptance assertions fail closed; no ADB/network calls."""
 import unittest
-from wear_phone_absence import verify
+from wear_phone_absence import verify, verify_rendered
 
 
 class PhoneAbsenceTest(unittest.TestCase):
@@ -31,3 +31,28 @@ class PhoneAbsenceTest(unittest.TestCase):
         report.update(discoveries='0', generations='0', completions='0', proof='IDLE',
                       discoveryProblem='REAUTHORIZE', model='NONE', messages='0')
         verify(report, 'REAUTH_REQUIRED_PHONE_ABSENT')
+
+    def test_reauth_scans_until_exact_label(self):
+        from unittest.mock import Mock
+        expected = 'Sign in again to continue'
+        device = Mock(side_effect=[None, f'<node text="{expected} later"/>',
+                                   None, None, f'<node text="{expected}"/>'])
+        verify_rendered(device, 'REAUTH_REQUIRED_PHONE_ABSENT')
+        self.assertEqual(device.call_args_list[2].args[1:3], ('input', 'swipe'))
+
+    def test_reauth_stops_after_five_swipes(self):
+        calls = []
+
+        def device(*args):
+            calls.append(args[1])
+            return '<node text="Sign in again to continue later"/>'
+
+        with self.assertRaisesRegex(RuntimeError, 'Expected rendered state missing'):
+            verify_rendered(device, 'REAUTH_REQUIRED_PHONE_ABSENT')
+        self.assertEqual(calls.count('input'), 5)
+        self.assertEqual(calls.count('cat'), 6)
+
+    def test_ordinary_chat_cannot_scroll_past_blocker(self):
+        xml = '<root><node text="Using ChatGPT plan"/><node text="Phone unavailable"/></root>'
+        with self.assertRaisesRegex(RuntimeError, 'Phone absence blocked'):
+            verify_rendered(lambda *args: xml, 'WATCH_ONLY_CHAT')
