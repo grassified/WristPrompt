@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.material3.Button
@@ -48,7 +50,11 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
     }
     val details = state.details
     val endpoints = state.endpoints
-    val detailsBack = if (endpoints != null) model::closeEndpoints else model::closeDetails
+    val detailsBack = when {
+        endpoints != null -> model::closeEndpoints
+        state.providerPicker -> model::closeProviders
+        else -> model::closeDetails
+    }
     BackHandler(enabled = details != null, onBack = detailsBack)
     val results = (state.result as? PublicCatalogResult.Loaded)?.candidates
     val matches = remember(results, state.query, favorites.ids) {
@@ -58,7 +64,7 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
     val detailsScroll = remember(details?.id) { TransformingLazyColumnState() }
     key(details?.id, endpoints != null, state.providerPicker) {
         val scroll = when {
-            endpoints != null -> remember { TransformingLazyColumnState() }
+            endpoints != null || state.providerPicker -> remember { TransformingLazyColumnState() }
             details != null -> detailsScroll
             else -> listScroll
         }
@@ -141,7 +147,7 @@ internal fun OpenRouterCatalogScreen(model: OpenRouterCatalogViewModel, back: ()
                             item(key = candidate.id) {
                                 Button(
                                     onClick = { model.chooseModel(candidate.id) },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().semantics { selected = candidate.id == state.selectedId },
                                     label = { Text(candidate.name, maxLines = 3) },
                                     secondaryLabel = if (candidate.id == state.selectedId) { { Text("Selected") } } else null,
                                 )

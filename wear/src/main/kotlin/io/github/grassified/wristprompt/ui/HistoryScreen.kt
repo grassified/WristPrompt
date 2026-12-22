@@ -71,13 +71,16 @@ internal fun HistoryScreen(proof: InferenceViewModel, navigation: ShellNavigatio
         navigation.beginHistoryInput(session, id)
     }
     val scroll = rememberShellScroll(navigation, Surface.HISTORY)
-    var initial by remember { mutableStateOf(true) }
-    LaunchedEffect(query, selected?.id) {
-        if (!initial) scroll.scrollToItem(0)
-        initial = false
+    val detailsScroll = remember(selected?.id) { androidx.wear.compose.foundation.lazy.TransformingLazyColumnState() }
+    var previousQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (previousQuery != query) scroll.scrollToItem(0)
+        previousQuery = query
     }
-    BackHandler(enabled = selected != null) { selectedId = null; deleteConfirmation = false }
-    ShellList(Modifier.fillMaxSize(), scroll) {
+    BackHandler(enabled = selected != null) {
+        if (deleteConfirmation) deleteConfirmation = false else selectedId = null
+    }
+    ShellList(Modifier.fillMaxSize(), if (selected == null) scroll else detailsScroll) {
         item { ShellText("Chats", heading = true) }
         action("New Chat") { proof.newChat(); navigation.chatPosition = null; navigation.open(Surface.CHAT) }
         if (history.loading) item { ShellText("Loading chats…") }

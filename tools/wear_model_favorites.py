@@ -25,6 +25,16 @@ def main():
     def rows():
         device('shell', 'uiautomator', 'dump', '/sdcard/p1-favorites.xml')
         root = ET.fromstring(device('shell', 'cat', '/sdcard/p1-favorites.xml'))
+        # Compose exposes the label as a child of the actionable node.
+        for control in root.iter('node'):
+            if control.get('clickable') != 'true':
+                continue
+            for node in control.iter('node'):
+                label = node.get('text', '')
+                if label.startswith(('★ Synthetic model ', '☆ Synthetic model ', '✓ Synthetic model ')):
+                    assert control.get('checkable') == 'true', label
+                    expected = 'false' if label.startswith('☆') else 'true'
+                    assert control.get('checked') == expected, label
         return {node.get('text'): node.get('bounds') for node in root.iter('node') if node.get('text')}
 
     def wait_for(*labels):
@@ -68,10 +78,10 @@ def main():
         restart()
         ordered('✓ Synthetic model 1', 'Synthetic model 2')
         tap('Manage favorites')
-        tap('Add favorite · Synthetic model 2')
-        wait_for('Remove favorite · Synthetic model 2')
+        tap('☆ Synthetic model 2')
+        wait_for('★ Synthetic model 2')
         capture('normal-manage.png')
-        tap('Done editing favorites')
+        tap('Done')
         ordered('Synthetic model 2', '✓ Synthetic model 1')
         capture('normal-favorite.png')
         device('shell', 'settings', 'put', 'system', 'font_scale', '1.3')
@@ -81,8 +91,8 @@ def main():
         # On the round enlarged display the mode control can be above the initial viewport.
         device('shell', 'input', 'swipe', '227', '150', '227', '280', '450')
         tap('Manage favorites')
-        tap('Remove favorite · Synthetic model 2')
-        wait_for('Add favorite · Synthetic model 2')
+        tap('★ Synthetic model 2')
+        wait_for('☆ Synthetic model 2')
         capture('enlarged-unfavorited.png')
         restart()
         ordered('✓ Synthetic model 1', 'Synthetic model 2')

@@ -7,6 +7,12 @@ import io.github.grassified.wristprompt.storage.ModelFavorites
 import kotlinx.coroutines.flow.catch
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.state.ToggleableState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.Text
 import kotlinx.coroutines.flow.map
@@ -45,14 +51,17 @@ internal fun rememberFavoritePicker(proof: InferenceViewModel, store: ModelFavor
 }
 
 internal fun ShellListScope.favoriteMode(picker: FavoritePicker) {
-    if (picker.ids != null) action(if (picker.managing) "Done editing favorites" else "Manage favorites", onClick = picker.changeMode)
+    if (picker.ids != null) action(if (picker.managing) "Done" else "Manage favorites", onClick = picker.changeMode)
 }
 
 internal fun ShellListScope.favoriteActions(picker: FavoritePicker, models: List<Pair<String, String>>) {
     items(count = models.size, key = { "favorite:${models[it].first}" }, contentType = { "favorite" }) { index ->
         val (id, name) = models[index]
         val saved = id in picker.ids.orEmpty()
-        Button(onClick = { picker.set(id, !saved) }, modifier = Modifier.fillMaxWidth(),
-            label = { Text(if (saved) "Remove favorite · $name" else "Add favorite · $name") })
+        Button(onClick = { picker.set(id, !saved) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+                toggleableState = ToggleableState(saved)
+                stateDescription = if (saved) "Favorite" else "Not a favorite"
+            },
+            label = { Text(if (saved) "★ $name" else "☆ $name", maxLines = 3) })
     }
 }

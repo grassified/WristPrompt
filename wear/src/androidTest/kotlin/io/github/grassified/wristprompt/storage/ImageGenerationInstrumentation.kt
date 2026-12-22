@@ -210,6 +210,9 @@ class ImageGenerationInstrumentation : Instrumentation() {
         phase = "rendered-image-open"
         val reference = checkNotNull(vm.chat.value.messages.last().generated)
         click("Open image"); check(viewport().startsWith("Zoom 1.0x")); capture("viewer-fit")
+        val viewerBounds = Rect().also { checkNotNull(node("Image viewer")).getBoundsInScreen(it) }
+        val closeBounds = Rect().also { checkNotNull(node("Close")).getBoundsInScreen(it) }
+        check(viewerBounds.bottom <= closeBounds.top)
         record("fit image=${reference.width}x${reference.height}", measured(reference))
         phase = "pinch"
         gesture(true, measured(reference).bounds); check(!viewport().startsWith("Zoom 1.0x")); capture("viewer-zoom")

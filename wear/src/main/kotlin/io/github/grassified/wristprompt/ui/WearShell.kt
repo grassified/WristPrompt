@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -191,7 +193,11 @@ internal fun WearShellContent(
         R.string.auth_request_sent, R.string.companion_unavailable, R.string.bridge_error, R.string.multiple_phones,
     )).associateWith { stringResource(it) }
     val welcome = accounts.planWelcome && activeMode == CredentialMode.CHATGPT_PLAN
-    val back = { if (pendingRoute != null) pendingRoute = null else navigation.back() }
+    val back = { when {
+        pendingRoute != null -> pendingRoute = null
+        favorites.managing -> favorites.changeMode()
+        else -> navigation.back()
+    } }
     val interaction = ShellInteraction(proof, navigation, write)
     BackHandler(enabled = welcome || surface != Surface.CHAT) {
         if (welcome) actions.confirm() else back()
@@ -446,7 +452,9 @@ private fun PrimaryControl(
                 { if (needsActivation) disclosure = true else interaction.send() }
             }
             PrimaryAction.STOP -> interaction::stop
-        }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+            if (action == PrimaryAction.STOP) stateDescription = "Response in progress"
+        },
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = {
                 Text(if (action == PrimaryAction.SEND && needsActivation) "Review" else recovery?.primaryLabel(largeFont) ?: action.label)
             })
@@ -468,10 +476,11 @@ internal fun rememberShellScroll(
 }
 
 @Composable
-internal fun ShellList(modifier: Modifier, scroll: TransformingLazyColumnState, spacing: androidx.compose.ui.unit.Dp = 10.dp, content: ShellListScope.() -> Unit) {
+internal fun ShellList(modifier: Modifier, scroll: TransformingLazyColumnState, spacing: androidx.compose.ui.unit.Dp = 10.dp,
+    listModifier: Modifier = Modifier, content: ShellListScope.() -> Unit) {
     ScreenScaffold(scrollState = scroll, modifier = modifier.clipToBounds(), timeText = {},
         contentPadding = PaddingValues(top = 24.dp, bottom = 40.dp)) { padding ->
-        TransformingLazyColumn(state = scroll, modifier = Modifier.fillMaxSize(),
+        TransformingLazyColumn(state = scroll, modifier = listModifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp,
                 top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -481,13 +490,13 @@ internal fun ShellList(modifier: Modifier, scroll: TransformingLazyColumnState, 
 
 @Composable
 internal fun ShellText(text: String, heading: Boolean = false, compact: Boolean = false, paragraph: Boolean = false) {
-    Text(text, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp), textAlign = if (paragraph) TextAlign.Start else TextAlign.Center,
+    Text(text, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).semantics { if (heading) heading() }, textAlign = if (paragraph) TextAlign.Start else TextAlign.Center,
         style = if (heading) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
         maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
 }
 
 internal fun ShellListScope.action(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    item { Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) }) }
+    item { Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), label = { Text(label, maxLines = 3, overflow = TextOverflow.Ellipsis) }) }
 }
 
 internal fun ShellListScope.continueAction(enabled: Boolean, onClick: () -> Unit) {
