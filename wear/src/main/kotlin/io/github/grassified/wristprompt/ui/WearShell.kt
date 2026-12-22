@@ -73,7 +73,8 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
             OpenRouterCatalogViewModel(app.routes.state, app.openRouterKeys.state, OpenRouterPublicCatalog(),
-                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata())
+                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata(),
+                diagnostics = proof.diagnostics)
         }
     })
     WearShellContent(accounts, bridge, key, setup, changing, proof,
@@ -103,8 +104,10 @@ internal fun WearShellContent(
     val context = androidx.compose.ui.platform.LocalContext.current
     val appVersion = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
     val diagnostics = proof.diagnostics
-    val authFailed = accounts.failed || accounts.expired || accounts.reauthorizationRequired
-    LaunchedEffect(bridge, authFailed) { diagnostics.observeConnection(bridge, authFailed) }
+    LaunchedEffect(bridge, accounts.failed, accounts.expired, accounts.reauthorizationRequired, accounts.signedOut) {
+        diagnostics.observeConnection(bridge, accounts.failed, accounts.expired,
+            accounts.reauthorizationRequired, accounts.signedOut)
+    }
     val nativeState by proof.state.collectAsStateWithLifecycle()
     // Only the low-frequency busy boundary belongs to the shell. Transcript text is read in ChatScreen.
     val busySource = remember(proof) { proof.chat.map { it.busy }.distinctUntilChanged() to proof.chat.value.busy }

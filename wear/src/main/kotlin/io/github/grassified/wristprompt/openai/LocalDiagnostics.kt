@@ -19,12 +19,17 @@ internal class LocalDiagnostics {
     val events = history.asStateFlow()
     private var lastBridge = WatchAuthState.IDLE
     private var authFailed = false
+    private var expired = false
+    private var needsAuthorization = false
 
     private fun record(event: FailureEvent) {
         history.update { listOf(event) + it.take(15) }
     }
 
-    fun observeConnection(bridge: WatchAuthState, failed: Boolean) {
+    fun observeConnection(
+        bridge: WatchAuthState, failed: Boolean, expired: Boolean = false,
+        reauthorizationRequired: Boolean = false, signedOut: Boolean = false,
+    ) {
         if (bridge != lastBridge) {
             when (bridge) {
                 WatchAuthState.ERROR, WatchAuthState.MULTIPLE_PHONES,
@@ -33,8 +38,16 @@ internal class LocalDiagnostics {
             }
             lastBridge = bridge
         }
-        if (failed && !authFailed) record(FailureEvent.AUTH)
+        if ((failed && !authFailed) || (expired && !this.expired) ||
+            (reauthorizationRequired && !needsAuthorization && !signedOut)
+        ) record(FailureEvent.AUTH)
+        this.expired = expired
+        needsAuthorization = reauthorizationRequired
         authFailed = failed
+    }
+
+    fun catalogFailure(network: Boolean) {
+        record(if (network) FailureEvent.CATALOG_NETWORK else FailureEvent.CATALOG)
     }
 
     fun failure(problem: ApiProblem, catalog: Boolean = false) {

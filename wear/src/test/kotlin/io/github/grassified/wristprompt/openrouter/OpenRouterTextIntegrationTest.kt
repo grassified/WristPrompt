@@ -1,6 +1,8 @@
 package io.github.grassified.wristprompt.openrouter
 
 import androidx.lifecycle.viewModelScope
+import io.github.grassified.wristprompt.openai.LocalDiagnostics
+import io.github.grassified.wristprompt.openai.FailureEvent
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -77,6 +79,26 @@ class OpenRouterTextIntegrationTest {
 
     private fun target() = OpenRouterTarget(model, provider, selection, 1, System.currentTimeMillis())
     private fun message(text: String) = buildJsonObject { put("role", "user"); put("content", text) }
+
+    @Test fun providerFailureIsRecordedOnceAfterSelection() = runBlocking {
+        keys.load()
+        val diagnostics = LocalDiagnostics()
+        val vm = OpenRouterCatalogViewModel(routes, keys.state, PublicModelCatalog {
+            PublicCatalogResult.Loaded(listOf(model))
+        }, textRoute = OpenRouterTextRoute(routes, keys, OpenRouterTextTransport()),
+            diagnostics = diagnostics, providerDiscovery = OpenRouterProviderDiscovery { _, _ ->
+                OpenRouterProviders.Failed(CatalogProblem.MALFORMED)
+            })
+        try {
+            withContext(main) { vm.enter() }
+            withTimeout(5000) { vm.state.first { it.result is PublicCatalogResult.Loaded } }
+            withContext(main) { vm.chooseModel(model.id) }
+            withTimeout(5000) { vm.state.first { it.providers is OpenRouterProviders.Failed } }
+            assertEquals(listOf(FailureEvent.CATALOG), diagnostics.events.value)
+        } finally {
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+        }
+    }
 
     @Test fun registryNamesJoinOnlyAuthoritativeSlugsAndCollapseVariants() = runBlocking {
         keys.load()

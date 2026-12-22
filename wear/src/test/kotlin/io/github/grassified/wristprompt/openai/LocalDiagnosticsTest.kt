@@ -26,6 +26,18 @@ class LocalDiagnosticsTest {
         assertEquals("", log.events.value.redactedReport())
     }
 
+    @Test fun signOutIsQuietAndIndependentFailuresStillCount() {
+        val log = LocalDiagnostics()
+        val idle = WatchAuthState.IDLE
+        log.observeConnection(idle, false, reauthorizationRequired = true, signedOut = true)
+        assertEquals(emptyList<FailureEvent>(), log.events.value)
+        log.observeConnection(idle, false)
+        log.observeConnection(idle, false, reauthorizationRequired = true)
+        repeat(2) { log.observeConnection(idle, true, reauthorizationRequired = true) }
+        log.observeConnection(idle, true, expired = true, reauthorizationRequired = true)
+        assertEquals(List(3) { FailureEvent.AUTH }, log.events.value)
+    }
+
     @Test fun stopDescribesCatalogProofAndChat() {
         val loading = ProofState(stage = ProofStage.LOADING)
         assertEquals("Loading models", loading.operationDescription())

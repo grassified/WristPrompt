@@ -122,7 +122,7 @@ class DebugOpenRouterTextActivity : ComponentActivity() {
             initializer { WatchImagesViewModel(fixture.library) { true } }
             initializer {
                 OpenRouterCatalogViewModel(fixture.routes.state, fixture.keys.state, OpenRouterPublicCatalog(fixture.client()),
-                    textRoute = fixture.text, providerDiscovery = OpenRouterMetadata(fixture.client()))
+                    diagnostics = proof.diagnostics, textRoute = fixture.text, providerDiscovery = OpenRouterMetadata(fixture.client()))
             }
         })
         proof = viewModels[InferenceViewModel::class.java]
