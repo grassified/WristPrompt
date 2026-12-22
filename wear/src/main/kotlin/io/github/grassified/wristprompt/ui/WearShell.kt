@@ -73,7 +73,8 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
             OpenRouterCatalogViewModel(app.routes.state, app.openRouterKeys.state, OpenRouterPublicCatalog(),
-                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata())
+                textRoute = app.openRouterText, providerDiscovery = OpenRouterMetadata(),
+                diagnostics = proof.diagnostics)
         }
     })
     WearShellContent(accounts, bridge, key, setup, changing, proof,
@@ -102,6 +103,11 @@ internal fun WearShellContent(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appVersion = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    val diagnostics = proof.diagnostics
+    LaunchedEffect(bridge, accounts.failed, accounts.expired, accounts.reauthorizationRequired, accounts.signedOut) {
+        diagnostics.observeConnection(bridge, accounts.failed, accounts.expired,
+            accounts.reauthorizationRequired, accounts.signedOut)
+    }
     val nativeState by proof.state.collectAsStateWithLifecycle()
     // Only the low-frequency busy boundary belongs to the shell. Transcript text is read in ChatScreen.
     val busySource = remember(proof) { proof.chat.map { it.busy }.distinctUntilChanged() to proof.chat.value.busy }
@@ -110,6 +116,8 @@ internal fun WearShellContent(
         initializer { ShellNavigationViewModel(initialSurface) }
     })
     val surface by navigation.surface
+    var reviewing by remember(surface) { mutableStateOf(false) }
+    val events by diagnostics.events.collectAsStateWithLifecycle()
     val favorites = androidx.compose.runtime.key(surface) { rememberFavoritePicker(proof, modelFavorites) }
     val composer = remember(proof) { ComposerInteraction(proof) }
     // Marker stays in the retained owner; a fresh process has neither marker nor token.
@@ -338,6 +346,21 @@ internal fun WearShellContent(
                             }
                             Surface.DETAILS -> {
                                 item { ShellText("Diagnostics", heading = true) }
+                                action(if (reviewing) "Hide failures" else "Review failures") { reviewing = !reviewing }
+                                if (reviewing) {
+                                    if (events.isEmpty()) paragraphs("No recent failures")
+                                    else {
+                                        paragraphs("In memory · newest first")
+                                        events.forEach { paragraphs(it.label) }
+                                        paragraphs("Copy puts these categories on the system clipboard. Clearing leaves copied text there.")
+                                        action("Copy report") {
+                                            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(
+                                                "WristPrompt", events.redactedReport()))
+                                        }
+                                        action("Clear failures") { diagnostics.clear() }
+                                    }
+                                }
                                 action("Inference proof", !chatBusy) { navigation.open(Surface.PROOF) }
                                 ui.account?.let { paragraphs(it) }
                                 paragraphs(billingDisclosure(ui.billing))
@@ -458,7 +481,7 @@ private fun PrimaryControl(
             }
             PrimaryAction.STOP -> interaction::stop
         }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
-            if (action == PrimaryAction.STOP) stateDescription = "Response in progress"
+            if (action == PrimaryAction.STOP) stateDescription = state.operationDescription()
         },
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = {
                 Text(if (action == PrimaryAction.SEND && needsActivation) "Review" else recovery?.primaryLabel(largeFont) ?: action.label)

@@ -49,6 +49,7 @@ class InferenceViewModel internal constructor(
     private val routes: ActiveRouteRepository? = null,
     internal val openRouterTextRoute: OpenRouterTextRoute? = null,
 ) : ViewModel() {
+    internal val diagnostics = LocalDiagnostics()
     val routeSelection = routes?.state
     private val mutableRouteSwitching = MutableStateFlow(false)
     val routeSwitching = mutableRouteSwitching.asStateFlow()
@@ -243,7 +244,7 @@ class InferenceViewModel internal constructor(
                     if (changed && previous != null) saveConfigurationCheckpoint(catalog, slug)
                 }
             } catch (cancelled: CancellationException) { cancelled(run); throw cancelled
-            } catch (failure: Exception) { failed(run, failure) }
+            } catch (failure: Exception) { failed(run, failure, catalog = true) }
         }
     }
     /** Only an explicit Send calls session.chat; control changes are atomic local checkpoints. */
@@ -338,7 +339,7 @@ class InferenceViewModel internal constructor(
                     thinkingNotice = if (priorModel != null && priorModel != restored && priorConfiguration.controls.isNotEmpty())
                         "Thinking level reset to Default for this model." else thinkingValidationNotice(catalog, restored))
             } catch (cancelled: CancellationException) { cancelled(run); throw cancelled
-            } catch (failure: Exception) { failed(run, failure) }
+            } catch (failure: Exception) { failed(run, failure, catalog = true) }
         }
     }
     fun test() {
@@ -723,6 +724,7 @@ class InferenceViewModel internal constructor(
                         is ConversationStorageException -> ApiProblem.CHAT_STORAGE
                         else -> ApiProblem.PROTOCOL
                     }
+                    diagnostics.failure(problem)
                     if (began) { conversation.fail(problem); publishChat() }
                     else mutableChat.value = conversation.state.copy(problem = problem, openRouter = true)
                 }
@@ -884,6 +886,7 @@ class InferenceViewModel internal constructor(
                         is ConversationStorageException -> ApiProblem.CHAT_STORAGE
                         else -> ApiProblem.PROTOCOL
                     }
+                    diagnostics.failure(problem)
                     invalidateModel(problem)
                     if (began) {
                         conversation.fail(problem)
@@ -997,7 +1000,7 @@ class InferenceViewModel internal constructor(
         operation?.cancel()
         operation = null
     }
-    private fun failed(run: Long, failure: Exception) {
+    private fun failed(run: Long, failure: Exception, catalog: Boolean = false) {
         if (run != epoch) return
         val problem = when (failure) {
             is ApiFailure -> failure.problem
@@ -1006,6 +1009,7 @@ class InferenceViewModel internal constructor(
             else -> ApiProblem.PROTOCOL
         }
         invalidateModel(problem)
+        diagnostics.failure(problem, catalog)
         mutableState.update { it.copy(stage = ProofStage.FAILED, problem = problem,
             protocolDetail = (failure as? ApiFailure)?.protocolDetail
                 ?: ProtocolDetail.CLIENT_RESPONSE.takeIf { problem == ApiProblem.PROTOCOL },
