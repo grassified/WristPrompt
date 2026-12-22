@@ -1,7 +1,12 @@
-# WristPrompt v0.2.1 · proposed prerelease
+# WristPrompt v0.2.1 · prerelease candidate
 
-Phone and Wear use version 0.2.1 (5). This proposal includes the v0.2.0
-candidate changes since v0.1.2. Publication remains blocked.
+Phone and Wear use version 0.2.1 (5). The planned prerelease goes directly from
+v0.1.2 to v0.2.1, superseding the unpublished v0.2.0 candidate.
+Publication remains blocked pending the mandatory gates and owner approval.
+
+For v0.2.1 only, live OpenRouter, physical-device testing, actual TalkBack
+use and paired Data Layer acceptance are deferred and unverified.
+Production-signed in-place upgrade acceptance remains mandatory.
 
 ## On the watch
 

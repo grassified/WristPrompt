@@ -1,6 +1,6 @@
 # v0.2.1 candidate acceptance
 
-**Publication blocked.** Proposed prerelease only. Both apps use
+**Publication blocked.** Prerelease preparation only. Both apps use
 `io.github.grassified.wristprompt`, versionName 0.2.1 and versionCode 5.
 Tags v0.1.0–v0.1.2 used 1–3 and the v0.2.0 candidate used 4.
 See [cumulative release notes](RELEASE_NOTES_v0.2.1.md).
@@ -34,19 +34,32 @@ The original owner-workspace report and samples remain in
 
 ## Publication requirements
 
-The [existing roadmap gates](ROADMAP_v0.2.0.md#release-gates-and-next-approval)
-remain in force. A closed Send gate does not waive live acceptance. Keep
-publication pending unless the owner explicitly revises the requirements
-for this disabled-Send proposal or the outstanding gates are satisfied.
+The owner approved preparing v0.2.1 as a direct prerelease after v0.1.2,
+superseding the unpublished v0.2.0 candidate. This exception to the
+[roadmap gates](ROADMAP_v0.2.0.md#release-gates-and-next-approval) applies
+only to v0.2.1 with production OpenRouter Send disabled. Historical results
+and requirements for future releases remain unchanged.
 
-- Physical acceptance was deferred. No exact Galaxy Watch 7 pass exists.
-  Resolve physical scope with the owner, including accessibility, rotary,
-  clipboard and sustained use. Verify paired Data Layer discovery, delivery
-  and receipt, and privately verify the production-signed in-place upgrade
-  from v0.1.2 with OpenAI routes preserved.
-- Live OpenRouter metadata, routing, billing, text and image streaming,
-  Stop and continuation remain outstanding. Activation requires separate
-  acceptance and authorization. Publication requires explicit approval.
+The following checks are deferred and **unverified** for this prerelease.
+None counts as a pass or blocks publication under this exception.
+
+- Live OpenRouter metadata, routing, billing, streaming, Stop and continuation
+- Physical-device acceptance, including Galaxy Watch 7 runtime and sustained use
+- Actual TalkBack interaction
+- Paired Data Layer discovery, delivery and receipt
+
+OpenRouter activation still requires [independent acceptance and explicit
+authorization](V0_2_0_OPENROUTER_TEXT.md). Preparation grants no permission
+to merge, sign, tag, activate or publish.
+
+### Mandatory release gates
+
+- Privately verify the production-signed matched pair upgrades v0.1.2 in
+  place with OpenAI routes and data preserved. Disposable evidence cannot
+  satisfy this requirement.
+- Obtain separate final owner approval before publication. Use the protected
+  publication workflow and verify signatures and artifact integrity against
+  the approved certificate and recorded checksums.
 - Require reviewed PR CI and fresh exact-final-main CI. Follow the
   [signing procedure](RELEASE_SIGNING.md) for private acceptance, permanent
   certificate, immutable annotated tag, protected environment and independent

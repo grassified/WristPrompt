@@ -1,7 +1,8 @@
 # Changelog
 
-## [0.2.1] - Proposed prerelease
+## [0.2.1] - Prerelease candidate
 
+- Supersede the unpublished 0.2.0 candidate with a direct prerelease after 0.1.2.
 - Include the provider-aware migration and isolated routes from the 0.2.0
   candidate. OpenRouter setup and browsing are available. Send remains disabled.
 - Add model favorites, local chat-title search, sent-image zoom and pan,
