@@ -40,7 +40,7 @@ private fun SentThumbnail(proof: InferenceViewModel, reference: SentImageReferen
         ShellText("Photo ${reference.position}")
         val image = bitmap
         if (image != null) Image(image.asImageBitmap(), "Sent photo ${reference.position}",
-            Modifier.fillMaxWidth().height(96.dp).clickable(onClickLabel = "Open photo", onClick = open), contentScale = ContentScale.Fit)
+            Modifier.fillMaxWidth().height(96.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Open photo", onClick = open), contentScale = ContentScale.Fit)
         else ShellText(if (loaded) "Photo unavailable" else "Loading photo…")
     }
 }
@@ -60,7 +60,7 @@ private fun SentImageViewer(proof: InferenceViewModel, reference: SentImageRefer
     }
     val image = bitmap
     ImageViewer(image, reference.attachmentId, image?.width ?: 1, image?.height ?: 1,
-        "Fullscreen photo ${reference.position}", close, loading, viewportHeight = 0.56f)
+        "Fullscreen photo ${reference.position}", close, loading)
 }
 
 internal fun decodeSentImage(bytes: ByteArray) = decodeJpeg(bytes, ImageLimits.MAX_IMAGE_BYTES, ImageLimits.MAX_EDGE)

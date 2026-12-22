@@ -106,6 +106,7 @@ class ImageInferenceInstrumentation : Instrumentation() {
         capture("fit")
         phase = "viewer-zoom"
         val area = bounds("Image viewer")
+        check(area.bottom <= bounds("Close").top)
         viewerGesture(true, area)
         capture("zoom")
         val zoom = viewport()
