@@ -96,6 +96,7 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
                 if (phase != Phase.START) reject()
                 val message = data.obj("message")
                 if (message.string("model") != model.id) reject(MODEL_MISMATCH)
+                checkStopSequence(message)
                 if (message.string("role") != "assistant" || message.string("type") != "message" ||
                     message.string("id").isBlank() || message["content"] != JsonArray(emptyList()) ||
                     message["stop_reason"] != JsonNull
@@ -124,6 +125,7 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
             "message_delta" -> {
                 if (phase != Phase.BETWEEN && phase != Phase.DELTA) reject()
                 val delta = data.obj("delta")
+                checkStopSequence(delta)
                 if ("stop_reason" in delta && delta["stop_reason"] != JsonNull) {
                     if (reason != null) reject()
                     reason = delta.string("stop_reason")
@@ -136,6 +138,11 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
             }
             else -> reject(UNSUPPORTED)
         }
+    }
+
+    // A0 never sends stop_sequences. A match cannot accompany a valid end_turn.
+    private fun checkStopSequence(fields: JsonObject) {
+        if ("stop_sequence" in fields && fields["stop_sequence"] != JsonNull) reject()
     }
 
     private fun checkBlock(data: JsonObject, expected: Phase) {

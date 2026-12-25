@@ -84,6 +84,24 @@ class AnthropicProtocolTest {
         }
     }
 
+    @Test fun contradictoryStopSequenceCannotCommitInAnyMessageDelta() {
+        for (value in listOf("\"matched\"", "\"\"", "false", "42", "{}", "[]")) {
+            val sequenceOnly = event("message_delta", ""","delta":{"stop_sequence":$value}""")
+            assertEquals(MALFORMED, failed(complete.replace("\"stop_sequence\":null", "\"stop_sequence\":$value")))
+            assertEquals(MALFORMED, failed(start + block + sequenceOnly + reason + stop))
+            assertEquals(MALFORMED, failed(start + block + reason + sequenceOnly + stop))
+            assertEquals(MALFORMED, failed(complete.replace("\"stop_reason\":null", "\"stop_reason\":null,\"stop_sequence\":$value")))
+        }
+    }
+
+    @Test fun nullableOrAbsentSequenceAndAdditiveMetadataRemainCompatible() {
+        val initial = start.replace("\"stop_reason\":null", "\"stop_reason\":null,\"stop_sequence\":null")
+        val usage = event("message_delta", ""","delta":{"stop_sequence":null},"usage":{"output_tokens":8}""")
+        val terminal = event("message_delta", ""","delta":{"stop_reason":"end_turn","future":true}""")
+        val result = read(initial + block + terminal + usage + stop) as AnthropicResult.Completed
+        assertEquals("private🌙", result.text)
+    }
+
     @Test fun nonTextAndNonSuccessStopsNeverCommit() {
         for ((value, problem) in mapOf("max_tokens" to TRUNCATED, "refusal" to REFUSED,
             "tool_use" to UNSUPPORTED, "stop_sequence" to UNSUPPORTED, "future" to UNSUPPORTED)) {
