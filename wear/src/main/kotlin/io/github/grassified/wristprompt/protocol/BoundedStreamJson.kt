@@ -1,14 +1,14 @@
-package io.github.grassified.wristprompt.openrouter
+package io.github.grassified.wristprompt.protocol
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
-internal const val OPENROUTER_MAX_STRING_CHARS = 8_192
-internal const val OPENROUTER_MAX_JSON_DEPTH = 24
+internal const val MAX_STRING_CHARS = 8_192
+internal const val MAX_JSON_DEPTH = 24
 private const val MAX_JSON_VALUES = 4_096
 
-internal fun decodeOpenRouterStreamObject(source: String): JsonObject {
-    // JsonObject would otherwise collapse duplicate names, including a second finish_reason.
+internal fun decodeStreamObject(source: String): JsonObject {
+    // JsonObject would otherwise collapse duplicate names, including duplicate terminal fields.
     CheckedJson(source).validate()
     return parseStreamJson { Json.parseToJsonElement(source) as? JsonObject } ?: malformedStream()
 }
@@ -30,7 +30,7 @@ private class CheckedJson(private val source: String) {
     }
 
     private fun value(depth: Int) {
-        if (++values > MAX_JSON_VALUES) streamFailure(OpenRouterStreamProblem.JSON_VALUE_LIMIT)
+        if (++values > MAX_JSON_VALUES) decodeFailure(DecodeProblem.JSON_VALUE_LIMIT)
         spaces()
         when (peek()) {
             '{' -> container(depth + 1, '}', objectValue = true)
@@ -41,7 +41,7 @@ private class CheckedJson(private val source: String) {
     }
 
     private fun container(depth: Int, end: Char, objectValue: Boolean) {
-        if (depth > OPENROUTER_MAX_JSON_DEPTH) streamFailure(OpenRouterStreamProblem.JSON_DEPTH_LIMIT)
+        if (depth > MAX_JSON_DEPTH) decodeFailure(DecodeProblem.JSON_DEPTH_LIMIT)
         next++
         spaces()
         if (take(end)) return
@@ -68,8 +68,8 @@ private class CheckedJson(private val source: String) {
                 val decoded = if (escaped) {
                     parseStreamJson { Json.decodeFromString<String>(source.substring(start, next)) }
                 } else source.substring(start + 1, next - 1)
-                if (decoded.length > OPENROUTER_MAX_STRING_CHARS) {
-                    streamFailure(OpenRouterStreamProblem.JSON_STRING_LIMIT)
+                if (decoded.length > MAX_STRING_CHARS) {
+                    decodeFailure(DecodeProblem.JSON_STRING_LIMIT)
                 }
                 if (escaped && !Charsets.UTF_8.newEncoder().canEncode(decoded)) malformedStream()
                 return decoded

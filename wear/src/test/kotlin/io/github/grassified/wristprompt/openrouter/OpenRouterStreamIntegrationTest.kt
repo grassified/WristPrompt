@@ -1,5 +1,11 @@
 package io.github.grassified.wristprompt.openrouter
 
+import io.github.grassified.wristprompt.protocol.MAX_DATA_EVENTS
+import io.github.grassified.wristprompt.protocol.MAX_FRAME_BYTES
+import io.github.grassified.wristprompt.protocol.MAX_JSON_DEPTH
+import io.github.grassified.wristprompt.protocol.MAX_LINE_BYTES
+import io.github.grassified.wristprompt.protocol.MAX_STREAM_BYTES
+import io.github.grassified.wristprompt.protocol.MAX_STRING_CHARS
 import kotlinx.coroutines.Job
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -74,7 +80,7 @@ class OpenRouterStreamIntegrationTest {
 
     @Test fun fragmentedFinalCrLfCountsTowardTheCorrectFrame() {
         val dataLine = chunk().trimEnd('\n') + "\r\n"
-        val firstComment = ":".padEnd(OPENROUTER_MAX_LINE_BYTES, 'x') + "\r\n"
+        val firstComment = ":".padEnd(MAX_LINE_BYTES, 'x') + "\r\n"
 
         fun frame(size: Int): ByteArray {
             val secondCommentSize = size - dataLine.length - firstComment.length - 3
@@ -84,20 +90,20 @@ class OpenRouterStreamIntegrationTest {
 
         val suffix = (stop() + DONE).encodeToByteArray()
         val belowLimit = stream()
-        assertTrue(belowLimit.feed(frame(OPENROUTER_MAX_FRAME_BYTES - 1)))
+        assertTrue(belowLimit.feed(frame(MAX_FRAME_BYTES - 1)))
         assertEquals("ok", belowLimit.previewText())
         assertTrue(belowLimit.feed("\n".encodeToByteArray()))
         assertTrue(belowLimit.feed(suffix))
         assertEquals("ok", (belowLimit.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Completed).text)
 
         val exactLoneCr = stream()
-        assertTrue(exactLoneCr.feed(frame(OPENROUTER_MAX_FRAME_BYTES)))
+        assertTrue(exactLoneCr.feed(frame(MAX_FRAME_BYTES)))
         assertEquals("", exactLoneCr.previewText())
         assertTrue(exactLoneCr.feed(suffix))
         assertEquals("ok", (exactLoneCr.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Completed).text)
 
         val overflow = stream()
-        assertTrue(overflow.feed(frame(OPENROUTER_MAX_FRAME_BYTES)))
+        assertTrue(overflow.feed(frame(MAX_FRAME_BYTES)))
         assertFalse(overflow.feed("\n".encodeToByteArray()))
         val result = overflow.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Incomplete
         assertEquals(OpenRouterStreamProblem.FRAME_LIMIT, result.problem)
@@ -271,24 +277,24 @@ class OpenRouterStreamIntegrationTest {
     }
 
     @Test fun jsonDepthValueAndDecodedStringLimits() {
-        val tooDeep = "{\"usage\":" + "[".repeat(OPENROUTER_MAX_JSON_DEPTH) + "0" + "]".repeat(OPENROUTER_MAX_JSON_DEPTH) + "}"
+        val tooDeep = "{\"usage\":" + "[".repeat(MAX_JSON_DEPTH) + "0" + "]".repeat(MAX_JSON_DEPTH) + "}"
         incomplete(chunk() + frame(tooDeep), OpenRouterStreamProblem.JSON_DEPTH_LIMIT)
         incomplete(chunk() + frame("""{"usage":[${"0,".repeat(4_096)}0]}"""), OpenRouterStreamProblem.JSON_VALUE_LIMIT)
-        incomplete(chunk() + chunk(delta = """{"content":"${"a".repeat(OPENROUTER_MAX_STRING_CHARS + 1)}"}"""),
+        incomplete(chunk() + chunk(delta = """{"content":"${"a".repeat(MAX_STRING_CHARS + 1)}"}"""),
             OpenRouterStreamProblem.JSON_STRING_LIMIT)
-        val text = "a".repeat(OPENROUTER_MAX_STRING_CHARS - 1)
+        val text = "a".repeat(MAX_STRING_CHARS - 1)
         completed(chunk(delta = """{"content":"${text}\u0062"}""") + stop() + DONE, text + "b")
     }
 
     @Test fun lineAndMultilineFrameAreIndependentlyBounded() {
-        incomplete(chunk() + ":".padEnd(OPENROUTER_MAX_LINE_BYTES + 1, 'x') + "\n\n", OpenRouterStreamProblem.LINE_LIMIT)
-        val line = ":".padEnd(OPENROUTER_MAX_LINE_BYTES - 2, 'x') + "\r\n"
+        incomplete(chunk() + ":".padEnd(MAX_LINE_BYTES + 1, 'x') + "\n\n", OpenRouterStreamProblem.LINE_LIMIT)
+        val line = ":".padEnd(MAX_LINE_BYTES - 2, 'x') + "\r\n"
         incomplete(chunk() + line + line + "\r\n", OpenRouterStreamProblem.FRAME_LIMIT)
-        completed(chunk() + ":".padEnd(OPENROUTER_MAX_LINE_BYTES, 'x') + "\n\n" + stop() + DONE, "ok")
+        completed(chunk() + ":".padEnd(MAX_LINE_BYTES, 'x') + "\n\n" + stop() + DONE, "ok")
     }
 
     @Test fun accumulatedOutputLimitIsAtomicPerDelta() {
-        val part = "a".repeat(OPENROUTER_MAX_STRING_CHARS)
+        val part = "a".repeat(MAX_STRING_CHARS)
         val max = part.repeat(OPENROUTER_MAX_OUTPUT_CHARS / part.length)
         val body = chunk(delta = """{"content":"$part"}""").repeat(OPENROUTER_MAX_OUTPUT_CHARS / part.length)
         completed(body + stop() + DONE, max)
@@ -297,11 +303,11 @@ class OpenRouterStreamIntegrationTest {
 
     @Test fun eventCountAndTotalWireLimitsIncludeLongRunningStreams() {
         val role = chunk(delta = """{"role":"assistant"}""")
-        incomplete(chunk() + role.repeat(OPENROUTER_MAX_DATA_EVENTS) + stop() + DONE, OpenRouterStreamProblem.EVENT_LIMIT)
+        incomplete(chunk() + role.repeat(MAX_DATA_EVENTS) + stop() + DONE, OpenRouterStreamProblem.EVENT_LIMIT)
         val stream = stream()
         assertTrue(stream.feed(chunk().encodeToByteArray()))
         val keepalive = (":".padEnd(8190, 'x') + "\n\n").encodeToByteArray()
-        val fullChunks = OPENROUTER_MAX_STREAM_BYTES / keepalive.size
+        val fullChunks = MAX_STREAM_BYTES / keepalive.size
         repeat(fullChunks - 1) { assertTrue(stream.feed(keepalive)) }
         assertFalse(stream.feed(keepalive))
         val failure = stream.finish(OpenRouterStreamEnd.EOF) as OpenRouterStreamResult.Incomplete

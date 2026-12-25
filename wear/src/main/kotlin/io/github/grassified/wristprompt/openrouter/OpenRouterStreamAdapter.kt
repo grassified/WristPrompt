@@ -1,5 +1,9 @@
 package io.github.grassified.wristprompt.openrouter
 
+import io.github.grassified.wristprompt.protocol.BoundedSseDecoder
+import io.github.grassified.wristprompt.protocol.DecodeFailure
+import io.github.grassified.wristprompt.protocol.DecodeProblem
+import io.github.grassified.wristprompt.protocol.decodeStreamObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -48,7 +52,7 @@ internal class OpenRouterStreamAdapter(
 
     private enum class Phase { TEXT, STOP, ACCOUNTING, DONE }
 
-    private val decoder = OpenRouterSseDecoder()
+    private val decoder = BoundedSseDecoder()
     private val text = StringBuilder()
     private var phase = Phase.TEXT
     private var responseId: String? = null
@@ -69,6 +73,9 @@ internal class OpenRouterStreamAdapter(
             decoder.feed(bytes, offset, offset + count, owner::ensureActive, ::accept)
             owner.ensureActive()
             true
+        } catch (failure: DecodeFailure) {
+            problem = failure.asRouterProblem()
+            false
         } catch (failure: OpenRouterStreamFailure) {
             problem = failure.problem
             false
@@ -104,6 +111,8 @@ internal class OpenRouterStreamAdapter(
         }
     } catch (failure: OpenRouterStreamFailure) {
         failure.problem
+    } catch (failure: DecodeFailure) {
+        failure.asRouterProblem()
     } catch (_: CancellationException) {
         OpenRouterStreamProblem.CANCELLED
     }
@@ -117,7 +126,7 @@ internal class OpenRouterStreamAdapter(
             return
         }
 
-        val chunk = decodeOpenRouterStreamObject(payload)
+        val chunk = decodeStreamObject(payload)
         rejectStructuredError(chunk)
         if (!event.isNullOrEmpty() && event != "message") malformedStream()
         if (chunk.keys.any { it !in CHUNK_FIELDS }) streamFailure(OpenRouterStreamProblem.UNSUPPORTED_OUTPUT)
@@ -279,4 +288,17 @@ private fun JsonObject.objectOrNull(key: String): JsonObject? = when (val value 
     null, JsonNull -> null
     is JsonObject -> value
     else -> malformedStream()
+}
+
+private fun DecodeFailure.asRouterProblem() = when (problem) {
+    DecodeProblem.LINE_LIMIT -> OpenRouterStreamProblem.LINE_LIMIT
+    DecodeProblem.FRAME_LIMIT -> OpenRouterStreamProblem.FRAME_LIMIT
+    DecodeProblem.STREAM_LIMIT -> OpenRouterStreamProblem.STREAM_LIMIT
+    DecodeProblem.EVENT_LIMIT -> OpenRouterStreamProblem.EVENT_LIMIT
+    DecodeProblem.INVALID_UTF8 -> OpenRouterStreamProblem.INVALID_UTF8
+    DecodeProblem.INTERRUPTED -> OpenRouterStreamProblem.INTERRUPTED
+    DecodeProblem.JSON_DEPTH_LIMIT -> OpenRouterStreamProblem.JSON_DEPTH_LIMIT
+    DecodeProblem.JSON_VALUE_LIMIT -> OpenRouterStreamProblem.JSON_VALUE_LIMIT
+    DecodeProblem.JSON_STRING_LIMIT -> OpenRouterStreamProblem.JSON_STRING_LIMIT
+    DecodeProblem.MALFORMED -> OpenRouterStreamProblem.MALFORMED
 }
