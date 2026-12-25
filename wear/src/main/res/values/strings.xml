@@ -9,8 +9,10 @@
     <string name="bridge_error">Could not confirm receipt. Check both devices and try again. Your phone may have received the request.</string>
     <string name="multiple_phones">More than one companion is available. Connect only the intended phone and try again.</string>
     <string name="local_capability" translatable="false">wristprompt_wear</string>
+    <string name="anthropic_key_capability" translatable="false">wristprompt_wear_anthropic_key_v1</string>
     <string-array name="android_wear_capabilities">
         <item>@string/local_capability</item>
+        <item>@string/anthropic_key_capability</item>
     </string-array>
     <string name="authorizing">Authorizing… Finish in your phone’s browser.</string>
     <string name="plan_disabled">Identity connected. ChatGPT plan usage disabled.</string>

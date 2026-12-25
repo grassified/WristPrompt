@@ -69,6 +69,12 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
             OpenRouterKeySettingsViewModel(app.openRouterKeys, app.openRouterSetup)
         }
     })
+    val anthropic: AnthropicKeySettingsViewModel = viewModel(factory = viewModelFactory {
+        initializer {
+            val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
+            AnthropicKeySettingsViewModel(app.anthropicKeys, app.anthropicSetup)
+        }
+    })
     val catalog: OpenRouterCatalogViewModel = viewModel(factory = viewModelFactory {
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
@@ -80,7 +86,7 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
     WearShellContent(accounts, bridge, key, setup, changing, proof,
         ConnectionActions(auth::start, auth::select, auth::signOut, auth::confirmPlanNotice,
             settings::request, settings::remove), presets = presets, photos = photos, openRouter = openRouter,
-        openRouterCatalog = catalog, modelFavorites = (context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication).modelFavorites)
+        anthropic = anthropic, openRouterCatalog = catalog, modelFavorites = (context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication).modelFavorites)
 }
 
 internal data class ConnectionActions(
@@ -99,6 +105,7 @@ internal fun WearShellContent(
     photos: io.github.grassified.wristprompt.images.WatchImagesViewModel? = null,
     openRouter: OpenRouterKeySettingsViewModel? = null,
     openRouterCatalog: OpenRouterCatalogViewModel? = null,
+    anthropic: AnthropicKeySettingsViewModel? = null,
     modelFavorites: io.github.grassified.wristprompt.storage.ModelFavorites? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -139,6 +146,8 @@ internal fun WearShellContent(
             catch (_: ActivityNotFoundException) { composer.discard(); inputPending = false; inputUnavailable = true }
         }
     }
+    val anthropicState = anthropic?.state?.collectAsStateWithLifecycle()?.value
+    val anthropicStatus = anthropic?.status?.collectAsStateWithLifecycle()?.value
     val openRouterState = openRouter?.state?.collectAsStateWithLifecycle()?.value
     val openRouterStatus = openRouter?.status?.collectAsStateWithLifecycle()?.value
     val routeState = proof.routeSelection?.collectAsStateWithLifecycle()?.value
@@ -342,6 +351,9 @@ internal fun WearShellContent(
                                 }
                                 if (openRouter != null && openRouterState != null && openRouterStatus != null) {
                                     openRouterKeyItems(openRouterState, openRouterStatus, openRouter::request, openRouter::remove)
+                                }
+                                if (anthropic != null && anthropicState != null && anthropicStatus != null) {
+                                    anthropicKeyItems(anthropicState, anthropicStatus, anthropic)
                                 }
                             }
                             Surface.DETAILS -> {

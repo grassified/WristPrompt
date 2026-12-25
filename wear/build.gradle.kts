@@ -16,7 +16,9 @@ android {
         targetSdk = 36
         versionCode = 5
         versionName = "0.2.1"
-        testInstrumentationRunner = if (providers.gradleProperty("wristprompt.openRouterKeyAcceptance").orNull == "true")
+        testInstrumentationRunner = if (providers.gradleProperty("wristprompt.anthropicKeyAcceptance").orNull == "true")
+            "io.github.grassified.wristprompt.auth.AnthropicKeyInstrumentation"
+        else if (providers.gradleProperty("wristprompt.openRouterKeyAcceptance").orNull == "true")
             "io.github.grassified.wristprompt.auth.OpenRouterKeyInstrumentation"
         else if (providers.gradleProperty("wristprompt.mathAcceptance").orNull == "true")
             "io.github.grassified.wristprompt.ui.MathRenderingInstrumentation"

@@ -47,6 +47,7 @@ def check():
         apk, = folder.glob('*.apk')
         with zipfile.ZipFile(apk) as archive:
             dex = b''.join(archive.read(name) for name in archive.namelist() if name.endswith('.dex'))
+        assert b'AnthropicKeyInstrumentation' not in dex and b'synthetic_a1_' not in dex, (variant, 'A1 fixture leaked into app')
         assert b'MathRenderingInstrumentation' not in dex, (variant, 'math test runner leaked into app')
         assert b'ImageGenerationInstrumentation' not in dex, (variant, 'test runner leaked into app')
         for marker in (b'DebugModelFavoritesActivity', b'debug_model_favorites', b'debug_openrouter_model_favorites', b'DebugOpenRouterCatalogActivity', b'DebugOpenRouterTextActivity', b'Alder Text Fixture', b'Alder Image Fixture', b'openrouter_image_fixture', b'WristPrompt-openrouter-text-fixture', b'Alder Catalog Fixture', b'Endpoint F2a Fixture', b'DebugEndpointProtocol', b'DebugTranscriptActivity', b'DebugGenerationActivity', b'GenerationAcceptanceOwner', b'DEBUG_GENERATION', b'debug-generation.txt', b'DebugScenarioActivity', b'DebugScenarios;', b'DebugScenario;', b'ScenarioOwner;',

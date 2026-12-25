@@ -7,8 +7,10 @@
     <string name="sign_in_requested">ChatGPT sign-in requested by your watch.</string>
     <string name="setup_storage_error">Protected setup storage is unavailable. No new connection was saved. Restart WristPrompt and retry from watch.</string>
     <string name="local_capability" translatable="false">wristprompt_mobile</string>
+    <string name="anthropic_key_capability" translatable="false">wristprompt_mobile_anthropic_key_v1</string>
     <string-array name="android_wear_capabilities">
         <item>@string/local_capability</item>
+        <item>@string/anthropic_key_capability</item>
     </string-array>
     <string name="continue_with_chatgpt">Continue with ChatGPT</string>
     <string name="authorizing">Authorizing… Finish authorization in your browser, then return here.</string>
