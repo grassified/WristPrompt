@@ -51,6 +51,12 @@ class MainActivity : ComponentActivity() {
                     PhoneOpenRouterKeyViewModel(app.openRouterKeyInbox, app.connectivity::request)
                 }
             })
+            val anthropic: PhoneAnthropicKeyViewModel = viewModel(factory = viewModelFactory {
+                initializer {
+                    val app = application as WristPromptApplication
+                    PhoneAnthropicKeyViewModel(app.anthropicKeyInbox, app.connectivity::request)
+                }
+            })
             val presets: PresetsViewModel = viewModel(factory = viewModelFactory {
                 initializer { PresetsViewModel((application as WristPromptApplication).presets) }
             })
@@ -110,6 +116,8 @@ class MainActivity : ComponentActivity() {
                         ApiKeySetupUi(api)
                         HorizontalDivider()
                         OpenRouterKeySetupUi(openRouter)
+                        HorizontalDivider()
+                        AnthropicKeySetupUi(anthropic)
                         HorizontalDivider()
                         PresetsUi(presets, presetSync, presetApp::queuePresets)
                         HorizontalDivider()

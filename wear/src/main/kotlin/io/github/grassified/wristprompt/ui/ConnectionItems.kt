@@ -115,3 +115,27 @@ internal fun InferenceRoute.label(): String = when (this) {
     InferenceRoute.OPENAI_API_KEY -> "OpenAI API key"
     InferenceRoute.OPENROUTER_API_KEY -> "OpenRouter API key"
 }
+
+internal fun ShellListScope.anthropicKeyItems(
+    state: AnthropicKeyState, status: AnthropicSetupStatus, model: AnthropicKeySettingsViewModel,
+) {
+    item { ShellText("Anthropic API key", heading = true) }
+    paragraphs("Direct Anthropic API billing · Chat unavailable")
+    val busy = status in setOf(AnthropicSetupStatus.CHECKING, AnthropicSetupStatus.REQUESTING, AnthropicSetupStatus.REMOVING)
+    if (state.storageError) {
+        paragraphs("Anthropic secure storage unavailable. Check storage before trying again.")
+        action("Recheck storage", !busy, model::reload)
+        return
+    }
+    if (state.configured) paragraphs("Anthropic key saved")
+    action(if (state.configured) "Replace Anthropic key" else "Set up Anthropic key", state.loaded && !busy, model::request)
+    when (status) {
+        AnthropicSetupStatus.CHECKING -> paragraphs("Checking storage…")
+        AnthropicSetupStatus.REQUESTING -> paragraphs("Finding paired phone…")
+        AnthropicSetupStatus.REMOVING -> paragraphs("Removing Anthropic key…")
+        AnthropicSetupStatus.UNAVAILABLE -> paragraphs("Connect a phone with matching WristPrompt support.")
+        AnthropicSetupStatus.ERROR -> paragraphs("Anthropic key operation failed.")
+        else -> if (state.pendingUntil != null) paragraphs("Open WristPrompt on your phone within two minutes.")
+    }
+    if (state.configured || state.pendingUntil != null) action("Remove Anthropic key", !busy, model::remove)
+}

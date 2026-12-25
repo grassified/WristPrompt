@@ -10,11 +10,14 @@ import kotlinx.coroutines.tasks.asTask
 class ProfileListenerService : WearableListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {
-        if (path !in setOf(ProfileProtocol.CONTEXT_PATH, ProfileProtocol.TRANSFER_PATH, ProfileProtocol.FAILURE_PATH, ApiKeyProtocol.TRANSFER_PATH, OpenRouterKeyProtocol.TRANSFER_PATH)) return null
+        if (path !in setOf(ProfileProtocol.CONTEXT_PATH, ProfileProtocol.TRANSFER_PATH, ProfileProtocol.FAILURE_PATH, ApiKeyProtocol.TRANSFER_PATH, OpenRouterKeyProtocol.TRANSFER_PATH, AnthropicKeyProtocol.TRANSFER_PATH)) return null
         return scope.async {
             try {
                 withTimeout(BridgeProtocol.TIMEOUT_MS) {
                     val app = application as WristPromptApplication
+                    if (path == AnthropicKeyProtocol.TRANSFER_PATH) {
+                        return@withTimeout app.anthropicSetup.receive(nodeId, request)
+                    }
                     if (path == OpenRouterKeyProtocol.TRANSFER_PATH) {
                         return@withTimeout app.openRouterSetup.receive(nodeId, request)
                     }
@@ -39,7 +42,7 @@ class ProfileListenerService : WearableListenerService() {
                 BridgeLog.warn(BridgeDiagnostic.REQUEST_REJECTED)
                 throw BridgeProtocolException()
             } finally {
-                if (path == OpenRouterKeyProtocol.TRANSFER_PATH) request.fill(0)
+                if (path == OpenRouterKeyProtocol.TRANSFER_PATH || path == AnthropicKeyProtocol.TRANSFER_PATH) request.fill(0)
             }
         }.asTask()
     }
