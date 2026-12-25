@@ -2,6 +2,8 @@ package io.github.grassified.wristprompt.auth
 
 import io.github.grassified.wristprompt.bridge.BridgeProtocolException
 import io.github.grassified.wristprompt.bridge.WearPeer
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +49,7 @@ internal class AnthropicKeyInbox(
             if (request.value != binding || !AnthropicKeyProtocol.fresh(binding, now()) ||
                 AnthropicKeyProtocol.decode<AnthropicKeyAck>(response).committed != binding
             ) throw BridgeProtocolException()
+            currentCoroutineContext().ensureActive()
             acknowledged = binding
             mutableRequest.value = null
         }

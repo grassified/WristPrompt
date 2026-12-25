@@ -7,6 +7,7 @@ import io.github.grassified.wristprompt.bridge.WearPeer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -21,6 +22,64 @@ class PhoneAnthropicKeyViewModelTest {
         "anthropic", "ANTHROPIC_API_KEY", 1, "watch", "phone", host, BridgeProtocol.newRequestId(), BridgeProtocol.newRequestId(),
         0, issued, issued + BridgeProtocol.REQUEST_LIFETIME_MS,
     )
+
+    @Test fun responseArrivingAfterTimeoutLeavesExactRetryAvailable() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val inbox = AnthropicKeyInbox({ "phone" }, { listOf(WearPeer("watch", true)) }) { now + currentTime }
+        val binding = request()
+        var calls = 0
+        val model = PhoneAnthropicKeyViewModel(inbox, { _, _, _ ->
+            if (++calls == 1) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.delay(BridgeProtocol.TIMEOUT_MS + 1)
+            }
+            ProfileProtocol.encode(AnthropicKeyAck(binding))
+        }) { now + currentTime }
+        try {
+            inbox.receive("watch", ProfileProtocol.encode(AnthropicKeyStart(binding)))
+            runCurrent()
+            model.submit(binding, key)
+            advanceTimeBy(BridgeProtocol.TIMEOUT_MS + 2)
+            assertEquals(PhoneKeyStage.RETRY, model.stage.value)
+            assertEquals(binding, inbox.request.value)
+            model.retryTransfer()
+            runCurrent()
+            assertEquals(PhoneKeyStage.ACKNOWLEDGED, model.stage.value)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun acceptedAckSurvivesTimeoutWhileRpcScopeIsFinishing() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val inbox = AnthropicKeyInbox({ "phone" }, { listOf(WearPeer("watch", true)) }) { now + currentTime }
+        val binding = request()
+        var buffer: ByteArray? = null
+        val model = PhoneAnthropicKeyViewModel(inbox, { _, _, bytes ->
+            buffer = bytes
+            // Hold the timeout scope open after the validated ACK consumes the request.
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()).launch {
+                kotlinx.coroutines.awaitCancellation()
+            }
+            ProfileProtocol.encode(AnthropicKeyAck(binding))
+        }) { now + currentTime }
+        try {
+            inbox.receive("watch", ProfileProtocol.encode(AnthropicKeyStart(binding)))
+            runCurrent()
+            model.submit(binding, key)
+            runCurrent()
+            assertNull(inbox.request.value)
+            advanceTimeBy(BridgeProtocol.TIMEOUT_MS + 1)
+            assertEquals(PhoneKeyStage.ACKNOWLEDGED, model.stage.value)
+            assertNull(model.activeRequest.value)
+            assertTrue(checkNotNull(buffer).all { it == 0.toByte() })
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
 
     @Test fun retriesExactEnvelopeAfterMismatchedAckThenClearsOnSuccess() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))

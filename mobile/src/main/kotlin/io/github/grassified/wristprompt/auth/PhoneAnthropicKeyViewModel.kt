@@ -67,11 +67,13 @@ internal class PhoneAnthropicKeyViewModel(
         mutableStage.value = PhoneKeyStage.SENDING
         operation = viewModelScope.launch {
             try {
-                withTimeout(BridgeProtocol.TIMEOUT_MS) { inbox.transfer(request, payload, send) }
-                currentCoroutineContext().ensureActive()
-                discardEnvelope()
-                mutableRequest.value = null
-                mutableStage.value = PhoneKeyStage.ACKNOWLEDGED
+                withTimeout(BridgeProtocol.TIMEOUT_MS) {
+                    inbox.transfer(request, payload, send)
+                    // Finish the consumed ACK before timeout-scope completion can throw.
+                    discardEnvelope()
+                    mutableRequest.value = null
+                    mutableStage.value = PhoneKeyStage.ACKNOWLEDGED
+                }
             } catch (_: Exception) {
                 // Propagate scope cancellation, but allow explicit retry after a cancelled RPC.
                 currentCoroutineContext().ensureActive()
