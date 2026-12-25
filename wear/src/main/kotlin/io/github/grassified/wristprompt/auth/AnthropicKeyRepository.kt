@@ -70,7 +70,9 @@ internal class AnthropicKeyRepository(
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow(AnthropicKeyState())
     val state = mutableState.asStateFlow()
-    private var epoch = Any()
+    private val mutableEpoch = MutableStateFlow(Any())
+    val leaseEpoch = mutableEpoch.asStateFlow()
+    private val epoch get() = leaseEpoch.value
     private var recordSeen = false
 
     suspend fun load() = locked {
@@ -130,11 +132,19 @@ internal class AnthropicKeyRepository(
         vault.key?.let { AnthropicKeyLease(vault.generation, checkNotNull(vault.owner), it, epoch) }
     }
 
-    suspend fun current(lease: AnthropicKeyLease): Boolean = locked {
-        if (lease.epoch !== epoch) return@locked false
-        val vault = read()
-        vault.generation == lease.generation && vault.owner == lease.owner && vault.key == lease.key
-    }
+    suspend fun current(lease: AnthropicKeyLease): Boolean = withCurrent(lease) { true } == true
+
+    // Serialize local preference commits with rotation and removal. Never hold this lock over HTTP.
+    suspend fun <T : Any> withCurrent(lease: AnthropicKeyLease, block: suspend () -> T): T? =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (lease.epoch !== epoch) return@withLock null
+                val vault = read()
+                if (vault.owner != lease.owner || vault.generation != lease.generation || vault.key != lease.key)
+                    return@withLock null
+                block()
+            }
+        }
 
     private suspend fun <T> locked(block: () -> T): T = withContext(Dispatchers.IO) { mutex.withLock { block() } }
 
@@ -159,6 +169,7 @@ internal class AnthropicKeyRepository(
         try {
             record.write(bytes)
             check(read() == vault)
+            if (vault.pending == null) mutableEpoch.value = Any()
             publish(vault)
         } finally {
             bytes.fill(0)
@@ -176,7 +187,7 @@ internal class AnthropicKeyRepository(
     private inline fun <T> protect(block: () -> T): T = try {
         block()
     } catch (_: Exception) {
-        epoch = Any()
+        mutableEpoch.value = Any()
         mutableState.value = AnthropicKeyState(storageError = true)
         throw SecureStorageException()
     }

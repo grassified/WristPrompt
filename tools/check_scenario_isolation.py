@@ -24,7 +24,7 @@ def check_dependencies():
 def check():
     check_dependencies()
     from wear_scenarios import scenarios
-    markers = ('DebugModelFavoritesActivity', 'debug_model_favorites', 'debug_openrouter_model_favorites', 'DebugOpenRouterCatalogActivity', 'DebugOpenRouterTextActivity', 'Alder Text Fixture', 'Alder Image Fixture', 'openrouter_image_fixture', 'WristPrompt-openrouter-text-fixture', 'Alder Catalog Fixture', 'Endpoint F2a Fixture', 'DebugEndpointProtocol', 'DebugTranscriptActivity', 'MathRenderingInstrumentation', 'ImageGenerationInstrumentation', 'DebugGenerationActivity', 'GenerationAcceptanceOwner', 'DEBUG_GENERATION', 'debug-generation.txt', 'DebugScenario', 'StreamingPreviewActivity', 'DEBUG_LIFECYCLE',
+    markers = ('DebugAnthropicCatalogActivity', 'debug_anthropic_models', 'synthetic-a2', 'DebugModelFavoritesActivity', 'debug_model_favorites', 'debug_openrouter_model_favorites', 'DebugOpenRouterCatalogActivity', 'DebugOpenRouterTextActivity', 'Alder Text Fixture', 'Alder Image Fixture', 'openrouter_image_fixture', 'WristPrompt-openrouter-text-fixture', 'Alder Catalog Fixture', 'Endpoint F2a Fixture', 'DebugEndpointProtocol', 'DebugTranscriptActivity', 'MathRenderingInstrumentation', 'ImageGenerationInstrumentation', 'DebugGenerationActivity', 'GenerationAcceptanceOwner', 'DEBUG_GENERATION', 'debug-generation.txt', 'DebugScenario', 'StreamingPreviewActivity', 'DEBUG_LIFECYCLE',
                'debug-scenario-ready.txt', 'BuildConfig.DEBUG', *scenarios())
     for source in ('wear/src/main', 'mobile/src/main', 'shared/src/main'):
         for p in (ROOT / source).rglob('*'):
@@ -37,6 +37,7 @@ def check():
         names = [node.attrib.get('{http://schemas.android.com/apk/res/android}name', '') for node in tree.iter()]
         assert any('DebugModelFavoritesActivity' in name for name in names) == (variant == 'debug')
         assert any('DebugOpenRouterTextActivity' in name for name in names) == (variant == 'debug')
+        assert any('DebugAnthropicCatalogActivity' in name for name in names) == (variant == 'debug')
         assert any('DebugOpenRouterCatalogActivity' in name for name in names) == (variant == 'debug')
         assert any('DebugScenarioActivity' in name for name in names) == (variant == 'debug')
         assert any('DebugGenerationActivity' in name for name in names) == (variant == 'debug')
@@ -50,7 +51,7 @@ def check():
         assert b'AnthropicKeyInstrumentation' not in dex and b'synthetic_a1_' not in dex, (variant, 'A1 fixture leaked into app')
         assert b'MathRenderingInstrumentation' not in dex, (variant, 'math test runner leaked into app')
         assert b'ImageGenerationInstrumentation' not in dex, (variant, 'test runner leaked into app')
-        for marker in (b'DebugModelFavoritesActivity', b'debug_model_favorites', b'debug_openrouter_model_favorites', b'DebugOpenRouterCatalogActivity', b'DebugOpenRouterTextActivity', b'Alder Text Fixture', b'Alder Image Fixture', b'openrouter_image_fixture', b'WristPrompt-openrouter-text-fixture', b'Alder Catalog Fixture', b'Endpoint F2a Fixture', b'DebugEndpointProtocol', b'DebugTranscriptActivity', b'DebugGenerationActivity', b'GenerationAcceptanceOwner', b'DEBUG_GENERATION', b'debug-generation.txt', b'DebugScenarioActivity', b'DebugScenarios;', b'DebugScenario;', b'ScenarioOwner;',
+        for marker in (b'DebugAnthropicCatalogActivity', b'debug_anthropic_models', b'synthetic-a2', b'DebugModelFavoritesActivity', b'debug_model_favorites', b'debug_openrouter_model_favorites', b'DebugOpenRouterCatalogActivity', b'DebugOpenRouterTextActivity', b'Alder Text Fixture', b'Alder Image Fixture', b'openrouter_image_fixture', b'WristPrompt-openrouter-text-fixture', b'Alder Catalog Fixture', b'Endpoint F2a Fixture', b'DebugEndpointProtocol', b'DebugTranscriptActivity', b'DebugGenerationActivity', b'GenerationAcceptanceOwner', b'DEBUG_GENERATION', b'debug-generation.txt', b'DebugScenarioActivity', b'DebugScenarios;', b'DebugScenario;', b'ScenarioOwner;',
                        b'debug-scenario-ready.txt', b'DEBUG_LIFECYCLE'):
             assert (marker in dex) == (variant == 'debug'), (variant, marker)
     for name in scenarios():
