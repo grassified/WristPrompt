@@ -6,7 +6,7 @@ import io.github.grassified.wristprompt.openai.HistorySession
 import java.util.UUID
 
 internal enum class Surface {
-    CHAT, COMPOSER, PROMPTS, IMAGES, MENU, HISTORY, MODELS, OPENROUTER_CATALOG, CONNECTION, SETTINGS, DETAILS, PROOF, OUTPUT,
+    CHAT, COMPOSER, PROMPTS, IMAGES, MENU, HISTORY, MODELS, ANTHROPIC_MODELS, OPENROUTER_CATALOG, CONNECTION, SETTINGS, DETAILS, PROOF, OUTPUT,
 }
 
 /** Retained UI state only; no saved-state restoration into a fresh process. */

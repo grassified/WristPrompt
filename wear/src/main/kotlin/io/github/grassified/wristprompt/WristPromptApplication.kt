@@ -26,6 +26,7 @@ import io.github.grassified.wristprompt.bridge.WatchAuthBridge
 import io.github.grassified.wristprompt.bridge.WearConnectivity
 import io.github.grassified.wristprompt.storage.HostIdRepository
 
+internal val Context.anthropicModels by preferencesDataStore(name = "anthropic_models")
 private val Context.modelFavoritesStore by preferencesDataStore(name = "model_favorites")
 private val Context.routeStore by preferencesDataStore(name = "active_route")
 

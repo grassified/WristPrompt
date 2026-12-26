@@ -3,6 +3,7 @@
         <activity android:name=".openai.DebugTranscriptActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".openai.DebugGenerationActivity" android:exported="true" android:excludeFromRecents="true" />
         <!-- Explicit synthetic previews only; absent from release builds. -->
+        <activity android:name=".anthropic.DebugAnthropicCatalogActivity" android:exported="true" android:excludeFromRecents="true" />
         <activity android:name=".openrouter.DebugOpenRouterCatalogActivity" android:exported="true" android:excludeFromRecents="true" />
         <activity android:name=".openrouter.DebugOpenRouterTextActivity" android:exported="true" android:excludeFromRecents="true" />
         <activity android:name=".favorites.DebugModelFavoritesActivity" android:exported="true" android:excludeFromRecents="true" />

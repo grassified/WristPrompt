@@ -38,6 +38,9 @@ import io.github.grassified.wristprompt.bridge.WatchAuthViewModel
 import io.github.grassified.wristprompt.bridge.WatchAuthState
 import io.github.grassified.wristprompt.openai.*
 import io.github.grassified.wristprompt.openrouter.OPENROUTER_ACTIVATION_POLICY_VERSION
+import io.github.grassified.wristprompt.anthropic.AnthropicCatalog
+import io.github.grassified.wristprompt.anthropic.AnthropicPicker
+import io.github.grassified.wristprompt.anthropicModels
 import io.github.grassified.wristprompt.openrouter.OpenRouterCatalogViewModel
 import io.github.grassified.wristprompt.openrouter.OpenRouterPublicCatalog
 import io.github.grassified.wristprompt.openrouter.OpenRouterMetadata
@@ -75,6 +78,12 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
             AnthropicKeySettingsViewModel(app.anthropicKeys, app.anthropicSetup)
         }
     })
+    val nativePicker: AnthropicPicker = viewModel(factory = viewModelFactory {
+        initializer {
+            val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
+            AnthropicPicker(app.anthropicKeys, app.anthropicModels, AnthropicCatalog.production(app.anthropicKeys))
+        }
+    })
     val catalog: OpenRouterCatalogViewModel = viewModel(factory = viewModelFactory {
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
@@ -86,7 +95,7 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
     WearShellContent(accounts, bridge, key, setup, changing, proof,
         ConnectionActions(auth::start, auth::select, auth::signOut, auth::confirmPlanNotice,
             settings::request, settings::remove), presets = presets, photos = photos, openRouter = openRouter,
-        anthropic = anthropic, openRouterCatalog = catalog, modelFavorites = (context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication).modelFavorites)
+        nativePicker = nativePicker, anthropic = anthropic, openRouterCatalog = catalog, modelFavorites = (context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication).modelFavorites)
 }
 
 internal data class ConnectionActions(
@@ -106,6 +115,7 @@ internal fun WearShellContent(
     openRouter: OpenRouterKeySettingsViewModel? = null,
     openRouterCatalog: OpenRouterCatalogViewModel? = null,
     anthropic: AnthropicKeySettingsViewModel? = null,
+    nativePicker: AnthropicPicker? = null,
     modelFavorites: io.github.grassified.wristprompt.storage.ModelFavorites? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -251,6 +261,7 @@ internal fun WearShellContent(
                     surface == Surface.IMAGES && photos != null -> ImagesScreen(photos, proof, navigation)
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
+                    surface == Surface.ANTHROPIC_MODELS && nativePicker != null -> AnthropicPickerScreen(nativePicker, back)
                     surface in setOf(Surface.MODELS, Surface.OPENROUTER_CATALOG) && catalogRoute && openRouterCatalog != null ->
                         OpenRouterCatalogScreen(openRouterCatalog, back, favorites)
                     else -> ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, surface)) {
@@ -354,6 +365,9 @@ internal fun WearShellContent(
                                 }
                                 if (anthropic != null && anthropicState != null && anthropicStatus != null) {
                                     anthropicKeyItems(anthropicState, anthropicStatus, anthropic)
+                                    if (nativePicker?.enabled == true && anthropicState.configured) {
+                                        action("Anthropic models") { navigation.open(Surface.ANTHROPIC_MODELS) }
+                                    }
                                 }
                             }
                             Surface.DETAILS -> {
@@ -413,6 +427,7 @@ internal fun WearShellContent(
                                 item { ShellText(ui.status) }
                                 if (ui.showOutput) paragraphs(state.output)
                             }
+                            Surface.ANTHROPIC_MODELS -> paragraphs("Discovery disabled.")
                             Surface.OPENROUTER_CATALOG -> item { ShellText("OpenRouter catalog unavailable on this route.") }
                             Surface.CHAT, Surface.COMPOSER, Surface.HISTORY -> Unit
                         }
