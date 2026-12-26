@@ -167,6 +167,69 @@ class AnthropicCatalogTest {
         return settled().also { assertNotNull(it.rows) }
     }
 
+    @Test fun favoriteEditsPreserveHiddenSelectionAndFavorites(): Unit = runBlocking {
+        var body = page(a, b)
+        val source = AnthropicCatalog.synthetic(keys) { req, _ -> reply(req, body, ids = listOf(req.header(header)!!)) }
+        picker = AnthropicPicker(keys, store, source)
+        picker.select(discover(), b)
+        picker.favorite(settled(), b, true)
+        val full = settled()
+        body = page(a)
+        val partial = discover()
+        assertEquals(NativePreferences(), partial.preferences)
+        picker.favorite(full, b, false)
+        assertSame(partial, state)
+        picker.favorite(partial, a, true)
+        assertEquals(NativePreferences(null, setOf(a)), settled().preferences)
+        picker.favorite(state, a, false)
+        assertEquals(NativePreferences(), settled().preferences)
+        body = page(a, b)
+        assertEquals(NativePreferences(), discover("wrkspc_Other").preferences)
+        val restored = discover()
+        assertEquals(b, restored.preferences.selected)
+        assertEquals(setOf(b), restored.preferences.favorites)
+        rotate()
+        picker.favorite(restored, a, true)
+        assertEquals(NativePreferences(), discover().preferences)
+    }
+
+    @Test fun explicitSelectionReplacesHiddenChoiceWithoutDroppingFavorites(): Unit = runBlocking {
+        var body = page(a, b)
+        val source = AnthropicCatalog.synthetic(keys) { req, _ -> reply(req, body) }
+        picker = AnthropicPicker(keys, store, source)
+        picker.select(discover(), b)
+        picker.favorite(settled(), b, true)
+        settled()
+        body = page(a)
+        picker.select(discover(), a)
+        assertEquals(NativePreferences(a), settled().preferences)
+        body = page(a, b)
+        val restored = discover()
+        assertEquals(a, restored.preferences.selected)
+        assertEquals(setOf(b), restored.preferences.favorites)
+    }
+
+    @Test fun favoriteEditMergesWithLatestStoredValuesAcrossPickers(): Unit = runBlocking {
+        val source = AnthropicCatalog.synthetic(keys) { req, _ -> reply(req, page(a, b)) }
+        picker = AnthropicPicker(keys, store, source)
+        val original = discover()
+        val second = AnthropicPicker(keys, store, source)
+        try {
+            second.workspace(second.state.value, workspace)
+            second.refresh(second.state.value)
+            suspend fun ready() = withTimeout(5000) { second.state.first { !it.loading && !it.saving } }
+            second.select(ready(), b)
+            second.favorite(ready(), b, true)
+            assertEquals(NativePreferences(b, setOf(b)), ready().preferences)
+            picker.favorite(original, a, true)
+            val merged = NativePreferences(b, setOf(a, b))
+            assertEquals(merged, settled().preferences)
+            assertEquals(merged, discover().preferences)
+        } finally {
+            second.viewModelScope.cancel()
+        }
+    }
+
     @Test fun selectionAndFavoritesRequireExactScopeAndDiscovery(): Unit = runBlocking {
         var body = page(a, b)
         val source = AnthropicCatalog.synthetic(keys) { req, _ -> reply(req, body, ids = listOf(req.header(header)!!)) }
@@ -197,7 +260,7 @@ class AnthropicCatalogTest {
 
     @Test fun cancelsUnderlyingCallAndRejectsRetiredLease(): Unit = runBlocking {
         val lease = keys.credential()!!
-        val calls = kotlinx.coroutines.channels.Channel<Call>(4)
+        val calls = kotlinx.coroutines.channels.Channel<Call>(5)
         val source = AnthropicCatalog.synthetic(keys) { req, call ->
             calls.trySend(call)
             val deadline = System.nanoTime() + 5_000_000_000L
@@ -213,7 +276,15 @@ class AnthropicCatalogTest {
         }
         picker.workspace(state, workspace)
         picker.refresh(state)
+        val superseded = state
         cancelled { picker.refresh(state) }
+        val current = state
+        picker.stop(superseded)
+        assertSame(current, state)
+        cancelled { picker.stop(current) }
+        assertNull(state.workspace)
+        picker.workspace(state, workspace)
+        picker.refresh(state)
         cancelled { picker.workspace(state, "wrkspc_Changed") }
         picker.refresh(state)
         cancelled { rotate() }

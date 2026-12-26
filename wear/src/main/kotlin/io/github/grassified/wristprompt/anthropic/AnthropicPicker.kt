@@ -27,9 +27,14 @@ private class ModelScope(val lease: AnthropicKeyLease, workspace: String) {
         return NativePreferences(data[selected]?.takeIf(ids::contains), data[favorites].orEmpty().intersect(ids))
     }
 
-    fun write(data: MutablePreferences, value: NativePreferences) {
-        if (value.selected == null) data.remove(selected) else data[selected] = value.selected
-        data[favorites] = value.favorites
+    // The visible projection can omit dormant IDs. Edit only the requested field.
+    fun select(data: MutablePreferences, id: String) {
+        data[selected] = id
+    }
+
+    fun favorite(data: MutablePreferences, id: String, add: Boolean) {
+        val stored = data[favorites].orEmpty()
+        data[favorites] = if (add) stored + id else stored - id
     }
 }
 
@@ -80,6 +85,10 @@ internal class AnthropicPicker(
         return enabled && state.value === snapshot
     }
 
+    fun stop(snapshot: PickerState) {
+        if (snapshot.loading && accepts(snapshot)) reset()
+    }
+
     fun workspace(snapshot: PickerState, id: String) {
         if (!accepts(snapshot)) return
         reset()
@@ -124,14 +133,12 @@ internal class AnthropicPicker(
     }
 
     fun select(snapshot: PickerState, id: String) =
-        save(snapshot, id, snapshot.preferences.copy(selected = id))
+        save(snapshot, id) { select(it, id) }
 
-    fun favorite(snapshot: PickerState, id: String, add: Boolean) {
-        val previous = snapshot.preferences.favorites
-        save(snapshot, id, snapshot.preferences.copy(favorites = if (add) previous + id else previous - id))
-    }
+    fun favorite(snapshot: PickerState, id: String, add: Boolean) =
+        save(snapshot, id) { favorite(it, id, add) }
 
-    private fun save(snapshot: PickerState, id: String, next: NativePreferences) {
+    private fun save(snapshot: PickerState, id: String, edit: ModelScope.(MutablePreferences) -> Unit) {
         val owner = scope ?: return
         if (!accepts(snapshot) || snapshot.saving || snapshot.rows?.any { it.id == id } != true) return
         val pending = snapshot.copy(saving = true, error = null)
@@ -139,9 +146,11 @@ internal class AnthropicPicker(
         operation = viewModelScope.launch {
             try {
                 val saved = keys.withCurrent(owner.lease) {
-                    store.edit { owner.write(it, next) }
+                    store.edit { owner.edit(it) }
                 }
-                if (saved != null && isActive && accepts(pending)) mutable.value = snapshot.copy(preferences = next, error = null)
+                if (saved != null && isActive && accepts(pending)) {
+                    mutable.value = snapshot.copy(preferences = owner.read(saved, snapshot.rows), error = null)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

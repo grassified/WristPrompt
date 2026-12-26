@@ -65,7 +65,7 @@ internal fun AnthropicPickerScreen(model: AnthropicPicker, back: () -> Unit) {
             prompt("Claude workspace ID") { model.workspace(snapshot, it.toString()) }
         }
         if (snapshot.loading) {
-            action("Stop", onClick = model::reset)
+            action("Stop") { model.stop(snapshot) }
         } else if (snapshot.workspace != null) {
             action("Refresh models", !snapshot.saving) { model.refresh(snapshot) }
         }
