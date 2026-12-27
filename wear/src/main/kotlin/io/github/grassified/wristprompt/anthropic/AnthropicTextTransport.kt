@@ -150,7 +150,7 @@ internal class AnthropicTextTransport private constructor(
         op: Operation,
         previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
-        val stream = AnthropicStream(messages.model, op.owner, (messages as? AnthropicBlockRequest)?.token)
+        val stream = AnthropicStream(messages, op.owner)
         try {
             call.execute().use { response ->
                 fun reject(problem: AnthropicProblem): AnthropicResult {

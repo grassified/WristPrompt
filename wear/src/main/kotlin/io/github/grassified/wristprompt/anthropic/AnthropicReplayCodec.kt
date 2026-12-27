@@ -36,10 +36,10 @@ internal object AnthropicReplayCodec {
     )
 
     fun encode(request: AnthropicBlockRequest, result: AnthropicResult): ByteArray {
-        require(result is AnthropicResult.Completed && result.token === request.token)
-        val record = Record(request.scope, request.maxTokens, request.user, result.blocks.map { it.text })
+        val completed = AnthropicStream.requireCompletion(request, result)
+        val record = Record(request.scope, request.maxTokens, request.user, completed.blocks.map { it.text })
         checkOutput(record.assistantTextBlocks)
-        require(result.text == record.assistantTextBlocks.joinToString(""))
+        require(completed.text == record.assistantTextBlocks.joinToString(""))
         return canonical(record)
     }
 

@@ -49,6 +49,25 @@ JSON and canonical bytes against current constants and revalidate every
 attachment. Unknown, duplicate, absent or altered fields fail closed.
 The checksum detects corruption. It provides no authentication.
 
+## Consumer contract for A4b and A5
+
+A clean stream establishes display success only. A4b must keep the original
+prepared request and its terminal result together and recheck operation,
+route, target and lease before accepting the answer. Only the stream parser
+issues a verified completion. Pass the original pair to the codec. A rebuilt
+request, even byte-identical, cannot authorize replay. Preserve the full
+answer for display if a valid stream exceeds 64 blocks, contains a blank
+block or exceeds 512 KiB after escaping and framing. Explain that the turn
+cannot be saved or continued and offer New Chat. Do not retry the request.
+
+A5 must treat failed encoding or attachment checks as exclusion of the
+**whole pair**. Do not commit a user row, partial answer, replay entry or
+attachment references. Release any provisional copies safely. Never split,
+flatten, trim, reconstruct from the transcript or silently skip the rejected
+turn in a continuation. Require verified canonical bytes and independently
+validated archive ownership at commit and restore. A failed decode blocks
+continuation with that history.
+
 ## Remaining work
 
 - Before storage, authenticate the record and its conversation position,

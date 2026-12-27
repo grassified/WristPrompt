@@ -16,11 +16,10 @@ import kotlinx.serialization.json.JsonPrimitive
 internal class AnthropicTextBlock(val text: String)
 
 internal sealed interface AnthropicResult {
-    class Completed(
-        val text: String,
-        val blocks: List<AnthropicTextBlock>,
-        internal val token: Any? = null,
-    ) : AnthropicResult
+    sealed interface Completed : AnthropicResult {
+        val text: String
+        val blocks: List<AnthropicTextBlock>
+    }
     class Incomplete(val problem: AnthropicProblem, val partialText: String) : AnthropicResult
 }
 
@@ -31,7 +30,28 @@ private fun JsonObject.string(key: String) =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: reject()
 
 /** One serialized reader per request. Stop reading on false. Only clean EOF can commit. */
-internal class AnthropicStream(private val model: AnthropicModel, private val owner: Job, private val token: Any? = null) {
+internal class AnthropicStream private constructor(
+    private val model: AnthropicModel,
+    private val owner: Job,
+    private val token: Any?,
+) {
+    constructor(model: AnthropicModel, owner: Job) : this(model, owner, null)
+    constructor(request: AnthropicRequest, owner: Job) :
+        this(request.model, owner, (request as? AnthropicBlockRequest)?.token)
+
+    private class Verified(
+        override val text: String,
+        override val blocks: List<AnthropicTextBlock>,
+        val token: Any?,
+    ) : AnthropicResult.Completed
+
+    companion object {
+        fun requireCompletion(request: AnthropicBlockRequest, result: AnthropicResult): AnthropicResult.Completed {
+            require(result is Verified && result.token === request.token)
+            return result
+        }
+    }
+
     private enum class Phase { START, BETWEEN, TEXT, DELTA, STOPPED }
 
     private val decoder = BoundedSseDecoder()
@@ -73,7 +93,7 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
             output.isBlank() -> EMPTY
             else -> null
         }
-        return if (problem == null) AnthropicResult.Completed(output, java.util.Collections.unmodifiableList(blocks.toList()), token)
+        return if (problem == null) Verified(output, java.util.Collections.unmodifiableList(blocks.toList()), token)
         else AnthropicResult.Incomplete(problem, output)
     }
 

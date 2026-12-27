@@ -55,4 +55,32 @@ class AnthropicBlockRequestTest {
             }
         }
     }
+
+    @Test fun validatorCannotSubstituteBytesAfterHashCheck() {
+        val changing = AnthropicAttachments({ _, content -> content.image.fill(0) }) { _, _ ->
+            NativeAttachment(scope, record, image)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AnthropicBlockRequest(scope, listOf(jpeg), 1, changing)
+        }
+    }
+
+    @Test fun aggregateIncludesEscapesUtf8AndBase64Padding() {
+        val text = Text("🌙\"")
+        val sizes = listOf(1, 2, 3, 4)
+        val parts = sizes.map { Jpeg(image.record().copy(imageBytes = it)) }
+        val base = AnthropicBlockRequest(scope, listOf(text), 1, missing).body.encodeToByteArray().size
+        val extra = """,{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":""}}""".length
+        assertEquals(base + extra * 4 + 4 + 4 + 4 + 8,
+            AnthropicBlockRequest.checkUser(scope, parts + text, 1))
+        val full = parts.take(3).map { Jpeg(it.record.copy(imageBytes = ImageLimits.MAX_IMAGE_BYTES)) }
+        val overhead = base + extra * 4
+        val pad = (4 - overhead % 4) % 4
+        val lastBytes = (1024 * 1024 - overhead - pad) / 4 * 3
+        fun sized(n: Int) = full + Jpeg(parts.last().record.copy(imageBytes = n)) + Text(text.text + "x".repeat(pad))
+        assertEquals(4 * 1024 * 1024, AnthropicBlockRequest.checkUser(scope, sized(lastBytes), 1))
+        assertThrows(IllegalArgumentException::class.java) {
+            AnthropicBlockRequest(scope, sized(lastBytes + 1), 1, missing)
+        }
+    }
 }

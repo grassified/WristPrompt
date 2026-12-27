@@ -327,4 +327,39 @@ class AnthropicTextTransportTest {
         assertEquals(INTERRUPTED, problem(result))
         assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.encode(current, result) }
     }
+
+    @Test fun cleanEndTurnStillRequiresWholeReplayEligibility(): Unit = runBlocking {
+        val scope = ReplayScope(lease.owner, lease.generation, workspace, model.id, ImageLimits.newId())
+        val request = AnthropicBlockRequest(scope, List(2) { Text("q" + "\u0001".repeat(10_900)) }, 4096, fixtures())
+        suspend fun complete(count: Int, text: String, last: String = text): AnthropicResult.Completed {
+            val events = start + (0 until count).joinToString("") { block(it, if (it == count - 1) last else text) } + end
+            return AnthropicTextTransport.synthetic(keys) { req, _ -> reply(req, events) }
+                .stream(lease, workspace, selected, request) {} as AnthropicResult.Completed
+        }
+        val limit = complete(64, "a")
+        val bytes = AnthropicReplayCodec.encode(request, limit)
+        assertEquals(64, AnthropicReplayCodec.decode(scope, bytes, fixtures()).assistant.size)
+        val tooMany = complete(65, "a")
+        // Each escaped control adds six record bytes. Calibrate the final block against
+        // the actual envelope so a generation with more digits cannot move the boundary.
+        val chunk = "a" + "\\u0001".repeat(4095)
+        val base = AnthropicReplayCodec.encode(request, complete(16, chunk, "a"))
+        val room = 512 * 1024 - base.size
+        val last = "a" + "\\u0001".repeat(room / 6) + "b".repeat(room % 6)
+        val exact = AnthropicReplayCodec.encode(request, complete(16, chunk, last))
+        assertEquals(512 * 1024, exact.size)
+        assertEquals(16, AnthropicReplayCodec.decode(scope, exact, fixtures()).assistant.size)
+        val tooLarge = complete(16, chunk, last + "b")
+        assertEquals(65, tooMany.blocks.size)
+        assertTrue(tooLarge.text.length <= 65_536)
+        for (result in listOf(tooMany, tooLarge, unboundCompletion())) {
+            assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.encode(request, result) }
+        }
+    }
+
+    private fun unboundCompletion(): AnthropicResult.Completed {
+        val stream = AnthropicStream(model, Job())
+        assertTrue(stream.feed(wire.encodeToByteArray()))
+        return stream.finish() as AnthropicResult.Completed
+    }
 }

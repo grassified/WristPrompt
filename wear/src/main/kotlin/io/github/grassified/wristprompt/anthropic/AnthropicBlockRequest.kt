@@ -50,7 +50,10 @@ internal class AnthropicAttachments(
         val copy = ImageContent(source.image.copyOf(), source.thumbnail.copyOf(), source.width, source.height)
         ImageWire.validateContent(record, copy)
         validate(record, copy)
-        copy.image
+        // Never hand the encoder an array that a validator can still mutate.
+        val frozen = ImageContent(copy.image.copyOf(), copy.thumbnail.copyOf(), copy.width, copy.height)
+        ImageWire.validateContent(record, frozen)
+        frozen.image
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
