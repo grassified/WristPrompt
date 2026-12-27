@@ -19,7 +19,7 @@ private inline fun <T> parseStreamJson(parse: () -> T): T = try {
     malformedStream()
 }
 
-private class CheckedJson(private val source: String) {
+internal class CheckedJson(private val source: String, private val maxStringChars: Int = MAX_STRING_CHARS) {
     private var next = 0
     private var values = 0
 
@@ -68,7 +68,7 @@ private class CheckedJson(private val source: String) {
                 val decoded = if (escaped) {
                     parseStreamJson { Json.decodeFromString<String>(source.substring(start, next)) }
                 } else source.substring(start + 1, next - 1)
-                if (decoded.length > MAX_STRING_CHARS) {
+                if (decoded.length > maxStringChars) {
                     decodeFailure(DecodeProblem.JSON_STRING_LIMIT)
                 }
                 if (escaped && !Charsets.UTF_8.newEncoder().canEncode(decoded)) malformedStream()

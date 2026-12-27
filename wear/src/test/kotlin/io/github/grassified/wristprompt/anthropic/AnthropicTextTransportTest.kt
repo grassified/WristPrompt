@@ -2,6 +2,10 @@ package io.github.grassified.wristprompt.anthropic
 
 import io.github.grassified.wristprompt.anthropic.AnthropicProblem.*
 import io.github.grassified.wristprompt.auth.*
+import io.github.grassified.wristprompt.images.ImageLimits
+import io.github.grassified.wristprompt.images.digest
+import io.github.grassified.wristprompt.anthropic.AnthropicUserBlock.*
+import java.util.Base64
 import io.github.grassified.wristprompt.bridge.BridgeProtocol
 import io.github.grassified.wristprompt.storage.SecretRecord
 import kotlinx.coroutines.*
@@ -249,5 +253,113 @@ class AnthropicTextTransportTest {
             }
             if (action == "supersede") assertTrue(previews.isEmpty())
         }
+    }
+
+    @Test fun nativeBlockBytesAndWholeReplay(): Unit = runBlocking {
+        val scope = ReplayScope(lease.owner, lease.generation, workspace, model.id, ImageLimits.newId())
+        fun file(rgb: Int) = syntheticImage(rgb).let { NativeAttachment(scope, it.record(), it) }
+        val first = file(0xff0000)
+        val last = file(0x00ff00)
+        val archive = fixtures(first, last)
+        val blocks = mutableListOf(Jpeg(first.record), Text("Q🌙"), Jpeg(last.record), Text("!"))
+        val request = AnthropicBlockRequest(scope, blocks, 64, archive)
+        blocks.clear()
+        fun image(file: NativeAttachment): String {
+            val data = Base64.getEncoder().encodeToString(file.content.image)
+            return """{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"$data"}}"""
+        }
+        val content = """[${image(first)},{"type":"text","text":"Q🌙"},${image(last)},{"type":"text","text":"!"}]"""
+        val body = """{"model":"claude-test","max_tokens":64,"stream":true,"messages":[{"role":"user","content":$content}]}"""
+        val transport = AnthropicTextTransport.synthetic(keys) { req, _ ->
+            assertArrayEquals(body.encodeToByteArray(), Buffer().also(req.body!!::writeTo).readByteArray())
+            reply(req, wire)
+        }
+        val result = transport.stream(lease, workspace, selected, request) {}
+        val encoded = AnthropicReplayCodec.encode(request, result)
+        val payload = encoded.decodeToString(65)
+        assertFalse("base64" in payload || "synthetic-key" in payload || "/9j/" in payload)
+        val restored = AnthropicReplayCodec.decode(scope, encoded, archive)
+        assertEquals(listOf("one🌙", " two"), restored.assistant.map { it.text })
+        val rebuilt = AnthropicBlockRequest(restored.scope, restored.user, restored.maxTokens, archive)
+        assertEquals(body, rebuilt.body)
+        assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.encode(rebuilt, result) }
+
+        val foreign = scope.copy(owner = ImageLimits.newId())
+        for (other in listOf(foreign, scope.copy(generation = scope.generation + 1),
+            scope.copy(workspace = "wrkspc_Other"), scope.copy(model = "claude-other"),
+            scope.copy(conversation = ImageLimits.newId()))) {
+            assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.decode(other, encoded, archive) }
+        }
+        for (files in listOf(fixtures(last), fixtures(NativeAttachment(foreign, first.record, first.content), last),
+            fixtures(NativeAttachment(scope, first.record.copy(revision = 2), first.content), last),
+            fixtures(NativeAttachment(scope, first.record, last.content), last))) {
+            assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.decode(scope, encoded, files) }
+        }
+        for ((from, to) in listOf("anthropic" to "openrouter", "ANTHROPIC_API_KEY" to "OPENAI_API_KEY",
+            "\"policy\":1" to "\"policy\":2", "\"version\":1" to "\"version\":2",
+            "end_turn" to "max_tokens", "jpeg" to "url", "one🌙" to "",
+            "\"stop\"" to "\"stop\":\"end_turn\",\"stop\"", "assistantTextBlocks" to "thinking")) {
+            require(from in payload)
+            val changed = payload.replaceFirst(from, to).encodeToByteArray()
+            val recomputed = (digest(changed) + "\n").encodeToByteArray() + changed
+            assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.decode(scope, recomputed, archive) }
+        }
+        val deep = ("[".repeat(5000) + "]".repeat(5000)).encodeToByteArray()
+        val nested = (digest(deep) + "\n").encodeToByteArray() + deep
+        assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.decode(scope, nested, archive) }
+        encoded[encoded.lastIndex] = 0
+        assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.decode(scope, encoded, archive) }
+    }
+
+    @Test fun noForeignDispatchOrPartialReplay(): Unit = runBlocking {
+        val scope = ReplayScope(lease.owner, lease.generation, workspace, model.id, ImageLimits.newId())
+        fun request(binding: ReplayScope) = AnthropicBlockRequest(binding, listOf(Text("question")), 1, fixtures())
+        val transport = AnthropicTextTransport.synthetic(keys) { req, _ -> reply(req, partial) }
+        val other = request(scope.copy(owner = ImageLimits.newId()))
+        assertEquals(CHECK_ACCESS, problem(transport.stream(lease, workspace, selected, other) {}))
+        val current = request(scope)
+        val complete = AnthropicTextTransport.synthetic(keys) { req, _ -> reply(req, wire) }
+            .stream(lease, workspace, selected, current) {}
+        val textOnly = AnthropicReplayCodec.decode(scope, AnthropicReplayCodec.encode(current, complete), fixtures())
+        assertEquals("question", (textOnly.user.single() as Text).text)
+        assertEquals(scope, textOnly.scope)
+        val result = transport.stream(lease, workspace, selected, current) {}
+        assertEquals(INTERRUPTED, problem(result))
+        assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.encode(current, result) }
+    }
+
+    @Test fun cleanEndTurnStillRequiresWholeReplayEligibility(): Unit = runBlocking {
+        val scope = ReplayScope(lease.owner, lease.generation, workspace, model.id, ImageLimits.newId())
+        val request = AnthropicBlockRequest(scope, List(2) { Text("q" + "\u0001".repeat(10_900)) }, 4096, fixtures())
+        suspend fun complete(count: Int, text: String, last: String = text): AnthropicResult.Completed {
+            val events = start + (0 until count).joinToString("") { block(it, if (it == count - 1) last else text) } + end
+            return AnthropicTextTransport.synthetic(keys) { req, _ -> reply(req, events) }
+                .stream(lease, workspace, selected, request) {} as AnthropicResult.Completed
+        }
+        val limit = complete(64, "a")
+        val bytes = AnthropicReplayCodec.encode(request, limit)
+        assertEquals(64, AnthropicReplayCodec.decode(scope, bytes, fixtures()).assistant.size)
+        val tooMany = complete(65, "a")
+        // Each escaped control adds six record bytes. Calibrate the final block against
+        // the actual envelope so a generation with more digits cannot move the boundary.
+        val chunk = "a" + "\\u0001".repeat(4095)
+        val base = AnthropicReplayCodec.encode(request, complete(16, chunk, "a"))
+        val room = 512 * 1024 - base.size
+        val last = "a" + "\\u0001".repeat(room / 6) + "b".repeat(room % 6)
+        val exact = AnthropicReplayCodec.encode(request, complete(16, chunk, last))
+        assertEquals(512 * 1024, exact.size)
+        assertEquals(16, AnthropicReplayCodec.decode(scope, exact, fixtures()).assistant.size)
+        val tooLarge = complete(16, chunk, last + "b")
+        assertEquals(65, tooMany.blocks.size)
+        assertTrue(tooLarge.text.length <= 65_536)
+        for (result in listOf(tooMany, tooLarge, unboundCompletion())) {
+            assertThrows(IllegalArgumentException::class.java) { AnthropicReplayCodec.encode(request, result) }
+        }
+    }
+
+    private fun unboundCompletion(): AnthropicResult.Completed {
+        val stream = AnthropicStream(model, Job())
+        assertTrue(stream.feed(wire.encodeToByteArray()))
+        return stream.finish() as AnthropicResult.Completed
     }
 }

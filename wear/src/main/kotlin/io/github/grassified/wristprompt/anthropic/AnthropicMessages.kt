@@ -10,17 +10,22 @@ internal class AnthropicModel(val id: String) {
     }
 }
 
-/** Native, text-only history. The future replay codec owns provenance checks. */
+/** Native, text-only history. Legacy request input only, never accepted as a replay record. */
 internal class AnthropicExchange(val user: String, val assistant: String)
 
+internal sealed interface AnthropicRequest {
+    val model: AnthropicModel
+    val body: String
+}
+
 internal class AnthropicMessages(
-    val model: AnthropicModel,
+    override val model: AnthropicModel,
     prompt: String,
     maxTokens: Int,
     history: List<AnthropicExchange> = emptyList(),
     system: String? = null,
-) {
-    val body: String
+) : AnthropicRequest {
+    override val body: String
 
     init {
         require(maxTokens in 1..4096 && history.size <= 32)
