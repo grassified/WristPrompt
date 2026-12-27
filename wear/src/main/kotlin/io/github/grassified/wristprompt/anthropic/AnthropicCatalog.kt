@@ -19,13 +19,28 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-private const val WORKSPACE = "anthropic-workspace-id"
+internal const val WORKSPACE = "anthropic-workspace-id"
 private const val LIMIT = 20
 private const val MAX_BYTES = 256L * 1024
 private val modelsUrl = "https://api.anthropic.com/v1/models".toHttpUrl()
 internal fun validWorkspace(id: String) = id.length <= 128 && Regex("wrkspc_[a-zA-Z0-9]+").matches(id)
 
-internal class NativeModel(val id: String, val name: String)
+internal sealed interface NativeModel {
+    val id: String
+    val name: String
+}
+
+// Only the parser can mint a row. Never retain a key in picker state.
+private class DiscoveredModel(
+    override val id: String,
+    override val name: String,
+    val workspace: String,
+    val epoch: Any,
+) : NativeModel
+
+internal fun NativeModel.matches(workspace: String, lease: AnthropicKeyLease) =
+    this is DiscoveredModel && this.workspace == workspace && epoch === lease.epoch
+
 internal class CatalogFailure(val problem: AnthropicProblem) : Exception()
 private fun fail(problem: AnthropicProblem = AnthropicProblem.MALFORMED): Nothing = throw CatalogFailure(problem)
 
@@ -34,7 +49,7 @@ private fun JsonObject.text(field: String) =
 
 private class Page(val rows: List<NativeModel>, val more: Boolean)
 
-private fun parse(response: Response, workspace: String): Page {
+private fun parse(response: Response, workspace: String, epoch: Any): Page {
     if (response.code != 200) fail(AnthropicProblem.http(response.code))
     if (response.headers.values(WORKSPACE) != listOf(workspace)) fail(AnthropicProblem.CHECK_ACCESS)
     val encoding = response.headers.values("Content-Encoding")
@@ -61,7 +76,7 @@ private fun parse(response: Response, workspace: String): Page {
         if (name.length !in 1..160 || name.trim() != name ||
             name.any { c -> c.isISOControl() || Character.getType(c) == Character.FORMAT.toInt() ||
                 c == '\u2028' || c == '\u2029' }) fail()
-        NativeModel(id, name)
+        DiscoveredModel(id, name, workspace, epoch)
     }
     val more = when (root["has_more"]) {
         JsonPrimitive(true) -> true
@@ -133,7 +148,7 @@ internal class AnthropicCatalog private constructor(
             rows.lastOrNull()?.let { url.addQueryParameter("after_id", it.id) }
             val request = Request.Builder().url(url.build()).tag(Attempt(lease.epoch))
                 .header("Authorization", "Bearer ${lease.key}")
-                .header("anthropic-version", "2026-10-21")
+                .header("anthropic-version", AnthropicMessages.VERSION)
                 .header(WORKSPACE, workspace)
                 .header("Accept", "application/json").header("Accept-Encoding", "identity").build()
             val page = read(request, workspace)
@@ -163,7 +178,7 @@ internal class AnthropicCatalog private constructor(
                 override fun onResponse(call: Call, response: Response) {
                     val result = response.use {
                         try {
-                            Result.success(parse(it, workspace))
+                            Result.success(parse(it, workspace, (request.tag() as Attempt).epoch))
                         } catch (e: Exception) {
                             call.cancel()
                             Result.failure(when (e) {

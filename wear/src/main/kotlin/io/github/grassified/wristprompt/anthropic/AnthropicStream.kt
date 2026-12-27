@@ -13,8 +13,10 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+internal class AnthropicTextBlock(val text: String)
+
 internal sealed interface AnthropicResult {
-    class Completed(val text: String) : AnthropicResult
+    class Completed(val text: String, val blocks: List<AnthropicTextBlock>) : AnthropicResult
     class Incomplete(val problem: AnthropicProblem, val partialText: String) : AnthropicResult
 }
 
@@ -31,10 +33,15 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
     private val decoder = BoundedSseDecoder()
     private val text = StringBuilder()
     private var phase = Phase.START
-    private var index = 0
+    private val blocks = mutableListOf<AnthropicTextBlock>()
+    private var blockStart = 0
+    private var previewed = 0
+
     private var reason: String? = null
     private var failure: AnthropicProblem? = null
     private var closed = false
+
+    fun takePreviewDelta(): String = text.substring(previewed).also { previewed = text.length }
 
     fun feed(bytes: ByteArray, offset: Int = 0, count: Int = bytes.size - offset): Boolean {
         check(!closed)
@@ -62,7 +69,7 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
             output.isBlank() -> EMPTY
             else -> null
         }
-        return if (problem == null) AnthropicResult.Completed(output)
+        return if (problem == null) AnthropicResult.Completed(output, blocks.toList())
         else AnthropicResult.Incomplete(problem, output)
     }
 
@@ -107,6 +114,7 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
                 checkBlock(data, Phase.BETWEEN)
                 val block = data.obj("content_block")
                 if (block.string("type") != "text") reject(UNSUPPORTED)
+                if (block["citations"] !in listOf(null, JsonNull, JsonArray(emptyList()))) reject(UNSUPPORTED)
                 append(block.string("text"))
                 phase = Phase.TEXT
             }
@@ -119,12 +127,15 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
             "content_block_stop" -> {
                 checkBlock(data, Phase.TEXT)
                 if ("incomplete" in data && data["incomplete"] != JsonPrimitive(false)) reject(INTERRUPTED)
-                index++
+                blocks.add(AnthropicTextBlock(text.substring(blockStart)))
+                blockStart = text.length
                 phase = Phase.BETWEEN
             }
             "message_delta" -> {
                 if (phase != Phase.BETWEEN && phase != Phase.DELTA) reject()
                 val delta = data.obj("delta")
+                if ("model" in delta && delta.string("model") != model.id) reject(MODEL_MISMATCH)
+                if ("content" in delta || "role" in delta || "id" in delta) reject(UNSUPPORTED)
                 checkStopSequence(delta)
                 if ("stop_reason" in delta && delta["stop_reason"] != JsonNull) {
                     if (reason != null) reject()
@@ -146,7 +157,7 @@ internal class AnthropicStream(private val model: AnthropicModel, private val ow
     }
 
     private fun checkBlock(data: JsonObject, expected: Phase) {
-        if (phase != expected || data["index"] != JsonPrimitive(index)) reject()
+        if (phase != expected || data["index"] != JsonPrimitive(blocks.size)) reject()
     }
 
     private fun append(value: String) {

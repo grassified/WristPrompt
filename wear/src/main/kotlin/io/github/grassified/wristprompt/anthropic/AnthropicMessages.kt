@@ -53,12 +53,12 @@ internal class AnthropicMessages(
 
     companion object {
         const val PATH = "/v1/messages"
-        const val VERSION = "2023-06-01"
+        const val VERSION = "2026-10-21"
     }
 }
 
 internal enum class AnthropicProblem {
-    CHECK_KEY, CHECK_BILLING, CHECK_ACCESS, CHECK_LIMITS_OR_WAIT, SERVICE_BUSY,
+    CHECK_STORAGE, CHECK_KEY, CHECK_BILLING, CHECK_ACCESS, CHECK_LIMITS_OR_WAIT, SERVICE_BUSY,
     CHECK_CONNECTION, CHECK_REQUEST, PROVIDER_ERROR, CANCELLED, INTERRUPTED,
     MALFORMED, MODEL_MISMATCH, UNSUPPORTED, LIMIT, TRUNCATED, REFUSED, EMPTY;
 
