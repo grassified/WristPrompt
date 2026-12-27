@@ -79,7 +79,7 @@ class ShellInteractionTest {
         runCurrent(); hold = true; vm.draft("Question"); vm.send(); runCurrent()
         navigation.open(Surface.MENU); navigation.open(Surface.SETTINGS)
         assertEquals(PrimaryAction.STOP, primaryAction(navigation.surface.value, vm.chat.value.busy))
-        shell.stop(); runCurrent()
+        shell.stopAction().invoke(); runCurrent()
         assertEquals(1, cancellations); assertEquals(ChatStage.CANCELLED, vm.chat.value.stage)
         assertEquals(ChatMessageStatus.EXCLUDED, vm.chat.value.messages.single().status)
         assertEquals("Partial", vm.chat.value.partial)

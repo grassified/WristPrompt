@@ -544,12 +544,7 @@ private fun PrimaryControl(
                     else if (proof.operationEpoch == operationEpoch && proof.nativeTarget.value == null) interaction.send()
                 }
             }
-            PrimaryAction.STOP -> {
-                {
-                    if (native != null) proof.stop(operationEpoch)
-                    else if (proof.nativeTarget.value == null) interaction.stop()
-                }
-            }
+            PrimaryAction.STOP -> interaction.stopAction()
         }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
             if (action == PrimaryAction.STOP) stateDescription = state.operationDescription()
         },

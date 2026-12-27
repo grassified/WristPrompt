@@ -123,9 +123,9 @@ class AnthropicSessionTest {
                             assertNull(vm.inputToken())
                             test()
                         } finally {
-                            vm.viewModelScope.cancel()
-                            picker.viewModelScope.cancel()
-                            scope.cancel()
+                            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+                            picker.viewModelScope.coroutineContext.job.cancelAndJoin()
+                            scope.coroutineContext.job.cancelAndJoin()
                         }
                     }
                 }
@@ -250,7 +250,7 @@ class AnthropicSessionTest {
             assertNull(other.nativeConsent.value)
             assertEquals(0, calls.get())
         } finally {
-            other.viewModelScope.cancel()
+            other.viewModelScope.coroutineContext.job.cancelAndJoin()
         }
         picker.refresh(picker.state.value)
         picker.state.first { it.rows != null && !it.loading }

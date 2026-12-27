@@ -4,6 +4,8 @@ import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.auth.*
 import io.github.grassified.wristprompt.storage.*
 import io.github.grassified.wristprompt.ui.ComposerInteraction
+import io.github.grassified.wristprompt.ui.ShellInteraction
+import io.github.grassified.wristprompt.ui.ShellNavigationViewModel
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.SharingStarted
@@ -142,6 +144,30 @@ class RouteSwitchTest {
         assertEquals(RouteSelection(InferenceRoute.OPENROUTER_API_KEY, 1), restarted.current())
         assertEquals(1, provider.catalogs)
         assertEquals(0, provider.sends)
+    }
+
+    @Test fun delayedStopFromPlanCannotCancelApiKeyRequestAfterProviderSwitch() = withRouteModel {
+        val shell = ShellInteraction(vm, ShellNavigationViewModel()) {}
+        provider.reply = { awaitCancellation() }
+        vm.test()
+        scope.runCurrent()
+        assertTrue(vm.state.value.busy)
+        val delayedStop = shell.stopAction()
+        vm.stop()
+        scope.runCurrent()
+        assertEquals(RouteSwitchRequest.STARTED, vm.switchRoute(InferenceRoute.OPENROUTER_API_KEY, false))
+        scope.runCurrent()
+        assertEquals(RouteSwitchRequest.STARTED, vm.switchRoute(InferenceRoute.OPENAI_API_KEY, false))
+        scope.runCurrent()
+        vm.test()
+        scope.runCurrent()
+        assertTrue(vm.state.value.busy)
+        delayedStop()
+        scope.runCurrent()
+        assertTrue("Stale Stop cancelled the replacement request", vm.state.value.busy)
+        shell.stopAction().invoke()
+        scope.runCurrent()
+        assertFalse(vm.state.value.busy)
     }
 
     private fun withRouteModel(block: suspend RouteModel.() -> Unit) = runTest {

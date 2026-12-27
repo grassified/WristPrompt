@@ -18,7 +18,10 @@ internal class ShellInteraction(
         model.send { navigation.open(Surface.CHAT) }
     }
     fun newChat() { model.newChat(); navigation.open(Surface.CHAT) }
-    fun stop() { model.stop() }
+    fun stopAction(): () -> Unit {
+        val owner = model.operationEpoch
+        return { model.stop(owner) }
+    }
 }
 
 internal enum class PrimaryAction(val label: String) { ASK("Ask"), SEND("Send"), STOP("Stop") }
