@@ -1,5 +1,6 @@
 package io.github.grassified.wristprompt.openai
 
+import io.github.grassified.wristprompt.anthropic.AnthropicResult
 import io.github.grassified.wristprompt.bridge.SafeDiagnostics
 import kotlinx.serialization.json.*
 
@@ -15,6 +16,7 @@ data class ChatState(
     val problem: ApiProblem? = null, val limitReached: Boolean = false,
     val readOnlyReason: String? = null,
     val openRouter: Boolean = false,
+    val nativeNotice: String? = null,
 ) {
     val busy get() = stage == ChatStage.STARTING || stage == ChatStage.RECEIVING
     val canSend get() = !busy && readOnlyReason == null && !limitReached && draft.isNotBlank() && draft.length <= ChatConversation.MAX_PROMPT_CHARS
@@ -82,6 +84,28 @@ class ChatConversation {
             draft = "", stage = ChatStage.STARTING, partial = "", problem = null)
         return input
     }
+    // No Responses input, history or writer. A terminal native turn requires New Chat.
+    internal fun beginNative() {
+        check(state.canSend && state.messages.isEmpty() && history.isEmpty() && pending == null)
+        pendingUserId = ++nextId
+        state = ChatState(messages = listOf(ChatMessage(nextId, ChatRole.USER, state.draft, ChatMessageStatus.PENDING)),
+            stage = ChatStage.STARTING)
+    }
+
+    internal fun finishNative(result: AnthropicResult.Completed) {
+        check(state.busy && pendingUserId != null && pending == null)
+        pendingUserId = null
+        state = ChatState(messages = listOf(state.messages.single().copy(status = ChatMessageStatus.COMPLETED),
+            ChatMessage(++nextId, ChatRole.ASSISTANT, result.text)), stage = ChatStage.COMPLETED,
+            readOnlyReason = "Single turn · Start a new chat to ask again.")
+    }
+
+    internal fun incompleteNative(notice: String, partial: String = state.partial, cancelled: Boolean = false) {
+        fail(null, cancelled)
+        state = state.copy(partial = partial, nativeNotice = notice,
+            readOnlyReason = "Single turn · Start a new chat to ask again.")
+    }
+
     fun progress(text: String) {
         if (state.busy) state = state.copy(stage = ChatStage.RECEIVING, partial = text)
     }

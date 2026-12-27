@@ -1,5 +1,6 @@
 package io.github.grassified.wristprompt
 
+import io.github.grassified.wristprompt.anthropic.AnthropicTextRoute
 import io.github.grassified.wristprompt.auth.ActiveRouteRepository
 import io.github.grassified.wristprompt.auth.WatchProfiles
 import io.github.grassified.wristprompt.auth.ApiKeyRepository
@@ -67,7 +68,7 @@ class WristPromptApplication : Application() {
     }
     val conversations by lazy { io.github.grassified.wristprompt.storage.SqliteConversationStore(this) }
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal val routes by lazy { ActiveRouteRepository(routeStore) { apiKeys.snapshot().mode } }
+    internal val routes by lazy { ActiveRouteRepository(routeStore, AnthropicTextRoute.production(anthropicKeys)) { apiKeys.snapshot().mode } }
     internal val openRouterText by lazy {
         // Enable only after the ordinary-key workspace and routing acceptance in the text contract.
         OpenRouterTextRoute(routes.state, openRouterKeys, OpenRouterTextTransport(), inferenceAccepted = false)

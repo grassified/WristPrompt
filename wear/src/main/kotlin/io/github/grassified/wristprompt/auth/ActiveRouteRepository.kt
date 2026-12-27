@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import io.github.grassified.wristprompt.anthropic.AnthropicTextRoute
 import io.github.grassified.wristprompt.storage.SecureStorageException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -18,7 +19,8 @@ import kotlinx.coroutines.withContext
 enum class InferenceRoute(val openAiMode: CredentialMode?) {
     CHATGPT_PLAN(CredentialMode.CHATGPT_PLAN),
     OPENAI_API_KEY(CredentialMode.OPENAI_API_KEY),
-    OPENROUTER_API_KEY(null);
+    OPENROUTER_API_KEY(null),
+    ANTHROPIC_API_KEY(null);
 
     companion object {
         fun openAi(mode: CredentialMode) = when (mode) {
@@ -33,13 +35,22 @@ data class RouteSelectionState(val selection: RouteSelection? = null, val storag
     val availableSelection get() = selection.takeUnless { storageError }
 }
 
-class ActiveRouteRepository(
+class ActiveRouteRepository internal constructor(
     private val store: DataStore<Preferences>,
+    internal val anthropic: AnthropicTextRoute?,
     private val legacyMode: suspend () -> CredentialMode,
 ) {
+    constructor(store: DataStore<Preferences>, legacyMode: suspend () -> CredentialMode) :
+        this(store, null, legacyMode)
+
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow(RouteSelectionState())
     val state = mutableState.asStateFlow()
+
+    internal suspend fun withSelection(expected: RouteSelection, publish: suspend () -> Unit) = mutex.withLock {
+        if (state.value.availableSelection != expected) throw CancellationException()
+        publish()
+    }
 
     suspend fun load() = mutex.withLock {
         if (state.value.selection != null || state.value.storageError) return@withLock
@@ -63,6 +74,7 @@ class ActiveRouteRepository(
     fun current(): RouteSelection = state.value.availableSelection ?: throw SecureStorageException()
 
     internal suspend fun select(route: InferenceRoute, expected: RouteSelection? = null): Boolean = mutex.withLock {
+        if (route == InferenceRoute.ANTHROPIC_API_KEY && anthropic == null) return@withLock false
         val current = current()
         if ((expected != null && current != expected) || current.route == route) return@withLock false
         withContext(NonCancellable) {
@@ -72,6 +84,7 @@ class ActiveRouteRepository(
                     if (decode(preferences) != current) throw SecureStorageException()
                     put(preferences, next)
                 }
+                anthropic?.invalidate()
                 mutableState.value = RouteSelectionState(next)
                 true
             } catch (_: Exception) {
@@ -85,6 +98,7 @@ class ActiveRouteRepository(
     private fun decode(preferences: Preferences): RouteSelection? {
         if (preferences.asMap().isEmpty()) return null
         val route = InferenceRoute.entries.singleOrNull { it.name == preferences[ROUTE] } ?: throw SecureStorageException()
+        if (route == InferenceRoute.ANTHROPIC_API_KEY && anthropic == null) throw SecureStorageException()
         val revision = preferences[REVISION]?.takeIf { it >= 0 } ?: throw SecureStorageException()
         return RouteSelection(route, revision)
     }

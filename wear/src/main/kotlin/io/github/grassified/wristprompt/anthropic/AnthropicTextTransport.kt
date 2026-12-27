@@ -37,7 +37,7 @@ internal class AnthropicTextTransport private constructor(
             AnthropicTextTransport(keys, reply)
     }
 
-    internal class Operation(val owner: Job, val epoch: Any) {
+    internal class Operation(val owner: Job, val epoch: Any, val authorized: () -> Boolean = { true }) {
         val dispatched = AtomicBoolean()
 
         fun claim(slot: AtomicReference<Operation?>, currentEpoch: () -> Any): Boolean {
@@ -45,7 +45,7 @@ internal class AnthropicTextTransport private constructor(
                 // A replacement can claim the slot between the epoch read and the swap.
                 // Only displace the exact operation observed before validating this lease.
                 val previous = slot.get()
-                if (epoch !== currentEpoch()) return false
+                if (epoch !== currentEpoch() || !authorized()) return false
                 owner.ensureActive()
                 if (slot.compareAndSet(previous, this)) {
                     previous?.owner?.cancel()
@@ -57,14 +57,17 @@ internal class AnthropicTextTransport private constructor(
 
     private val active = AtomicReference<Operation?>()
     private fun current(op: Operation) =
-        active.get() === op && op.owner.isActive && keys.leaseEpoch.value === op.epoch
+        active.get() === op && op.owner.isActive && keys.leaseEpoch.value === op.epoch && op.authorized()
 
     private val client = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS).callTimeout(90, TimeUnit.SECONDS)
         .apply {
-            if (fixture != null) addInterceptor { fixture(it.request(), it.call()) }
+            if (fixture != null) addInterceptor {
+                if (!current(it.request().tag() as Operation)) throw IOException()
+                fixture(it.request(), it.call())
+            }
         }
         .addNetworkInterceptor { chain ->
             val request = chain.request()
@@ -80,12 +83,22 @@ internal class AnthropicTextTransport private constructor(
         selected: NativeModel,
         messages: AnthropicMessages,
         previewDelta: (String) -> Unit,
+    ) = streamOwned(lease, workspace, selected, messages, { true }) { previewDelta(it) }
+
+    suspend fun streamOwned(
+        lease: AnthropicKeyLease,
+        workspace: String,
+        selected: NativeModel,
+        messages: AnthropicMessages,
+        authorized: () -> Boolean,
+        previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
+        if (!authorized()) return failed(CANCELLED)
         if (!selected.matches(workspace, lease)) return failed(CHECK_ACCESS)
         if (selected.id != messages.model.id) return failed(MODEL_MISMATCH)
         return try {
             coroutineScope {
-                val op = Operation(coroutineContext.job, lease.epoch)
+                val op = Operation(coroutineContext.job, lease.epoch, authorized)
                 // Claim the slot before the first suspension, including the vault read.
                 if (!op.claim(active) { keys.leaseEpoch.value }) return@coroutineScope failed(CHECK_KEY)
                 val retirement = launch {
@@ -129,12 +142,12 @@ internal class AnthropicTextTransport private constructor(
         }
     }
 
-    private fun read(
+    private suspend fun read(
         call: Call,
         workspace: String,
         model: AnthropicModel,
         op: Operation,
-        previewDelta: (String) -> Unit,
+        previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
         val stream = AnthropicStream(model, op.owner)
         try {

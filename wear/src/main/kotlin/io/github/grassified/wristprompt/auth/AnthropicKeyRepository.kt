@@ -134,6 +134,12 @@ internal class AnthropicKeyRepository(
 
     suspend fun current(lease: AnthropicKeyLease): Boolean = withCurrent(lease) { true } == true
 
+    // A preview needs the same retirement boundary without a disk read per delta.
+    internal suspend fun publishIfActive(lease: AnthropicKeyLease, publish: () -> Unit) = mutex.withLock {
+        if (lease.epoch !== epoch) throw kotlinx.coroutines.CancellationException()
+        publish()
+    }
+
     // Serialize local preference commits with rotation and removal. Never hold this lock over HTTP.
     suspend fun <T : Any> withCurrent(lease: AnthropicKeyLease, block: suspend () -> T): T? =
         withContext(Dispatchers.IO) {
