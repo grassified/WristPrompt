@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 private fun failed(problem: AnthropicProblem) = AnthropicResult.Incomplete(problem, "")
 
-private class MessagesBody(messages: AnthropicMessages) : RequestBody() {
+private class MessagesBody(messages: AnthropicRequest) : RequestBody() {
     private val bytes = messages.body.encodeToByteArray()
     override fun contentType() = "application/json".toMediaType()
     override fun contentLength() = bytes.size.toLong()
@@ -81,7 +81,7 @@ internal class AnthropicTextTransport private constructor(
         lease: AnthropicKeyLease,
         workspace: String,
         selected: NativeModel,
-        messages: AnthropicMessages,
+        messages: AnthropicRequest,
         previewDelta: (String) -> Unit,
     ) = streamOwned(lease, workspace, selected, messages, { true }) { previewDelta(it) }
 
@@ -89,12 +89,13 @@ internal class AnthropicTextTransport private constructor(
         lease: AnthropicKeyLease,
         workspace: String,
         selected: NativeModel,
-        messages: AnthropicMessages,
+        messages: AnthropicRequest,
         authorized: () -> Boolean,
         previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
         if (!authorized()) return failed(CANCELLED)
         if (!selected.matches(workspace, lease)) return failed(CHECK_ACCESS)
+        if (messages is AnthropicBlockRequest && !messages.scope.matches(lease, workspace)) return failed(CHECK_ACCESS)
         if (selected.id != messages.model.id) return failed(MODEL_MISMATCH)
         return try {
             coroutineScope {
@@ -117,7 +118,7 @@ internal class AnthropicTextTransport private constructor(
                     val call = client.newCall(request)
                     val reader = async(Dispatchers.IO) {
                         if (!current(op)) throw CancellationException()
-                        read(call, workspace, messages.model, op, previewDelta)
+                        read(call, workspace, messages, op, previewDelta)
                     }
                     // Cancel the socket before structured concurrency waits for a blocked reader.
                     val result = try {
@@ -145,11 +146,11 @@ internal class AnthropicTextTransport private constructor(
     private suspend fun read(
         call: Call,
         workspace: String,
-        model: AnthropicModel,
+        messages: AnthropicRequest,
         op: Operation,
         previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
-        val stream = AnthropicStream(model, op.owner)
+        val stream = AnthropicStream(messages.model, op.owner, (messages as? AnthropicBlockRequest)?.token)
         try {
             call.execute().use { response ->
                 fun reject(problem: AnthropicProblem): AnthropicResult {

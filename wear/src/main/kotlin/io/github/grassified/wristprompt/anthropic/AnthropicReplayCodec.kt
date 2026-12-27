@@ -1,0 +1,85 @@
+package io.github.grassified.wristprompt.anthropic
+
+import io.github.grassified.wristprompt.auth.InferenceRoute
+import io.github.grassified.wristprompt.images.digest
+import io.github.grassified.wristprompt.protocol.CheckedJson
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.Collections
+
+internal class NativeExchange(
+    val scope: ReplayScope,
+    val maxTokens: Int,
+    val user: List<AnthropicUserBlock>,
+    val assistant: List<AnthropicTextBlock>,
+)
+
+/** One complete turn per record. No display text, credentials or materialized image data. */
+internal object AnthropicReplayCodec {
+    private const val MAX_BYTES = 512 * 1024
+    private val json = Json { encodeDefaults = true }
+
+    @Serializable
+    private class Record(
+        val scope: ReplayScope,
+        val maxTokens: Int,
+        val user: List<AnthropicUserBlock>,
+        val assistantTextBlocks: List<String>,
+        val version: Int = 1,
+        val provider: String = "anthropic",
+        val route: String = InferenceRoute.ANTHROPIC_API_KEY.name,
+        val policy: Int = ANTHROPIC_BILLING_POLICY,
+        val api: String = AnthropicMessages.VERSION,
+        val stop: String = "end_turn",
+    )
+
+    fun encode(request: AnthropicBlockRequest, result: AnthropicResult): ByteArray {
+        require(result is AnthropicResult.Completed && result.token === request.token)
+        val record = Record(request.scope, request.maxTokens, request.user, result.blocks.map { it.text })
+        checkOutput(record.assistantTextBlocks)
+        require(result.text == record.assistantTextBlocks.joinToString(""))
+        return canonical(record)
+    }
+
+    private fun checkOutput(blocks: List<String>) {
+        require(blocks.size in 1..AnthropicBlockRequest.MAX_BLOCKS)
+        var remaining = 64 * 1024
+        for (text in blocks) {
+            require(text.length <= remaining && text.isNotBlank() && Charsets.UTF_8.newEncoder().canEncode(text))
+            remaining -= text.length
+        }
+    }
+
+    // Detect accidental corruption. The archive must independently authenticate its records.
+    private fun canonical(record: Record): ByteArray {
+        val payload = json.encodeToString(record).encodeToByteArray()
+        require(payload.size + 65 <= MAX_BYTES)
+        return (digest(payload) + "\n").encodeToByteArray() + payload
+    }
+
+    fun decode(expected: ReplayScope, bytes: ByteArray, attachments: AnthropicAttachments): NativeExchange = try {
+        require(bytes.size in 66..MAX_BYTES)
+        val snapshot = bytes.copyOf()
+        val payload = snapshot.copyOfRange(65, snapshot.size)
+        require(snapshot.decodeToString(0, 65) == digest(payload) + "\n")
+        val source = payload.decodeToString(throwOnInvalidSequence = true)
+        CheckedJson(source, maxStringChars = 64 * 1024).validate()
+        val record = json.decodeFromString<Record>(source)
+        // Rebuild with trusted constants. Reject aliases, duplicate keys, omissions and foreign policy.
+        val trusted = Record(expected, record.maxTokens, record.user, record.assistantTextBlocks)
+        require(canonical(trusted).contentEquals(snapshot))
+        checkOutput(record.assistantTextBlocks)
+        AnthropicBlockRequest.checkUser(expected, record.user, record.maxTokens)
+        for (block in record.user) {
+            if (block is AnthropicUserBlock.Jpeg) attachments.read(expected, block.record)
+        }
+        NativeExchange(expected, record.maxTokens, Collections.unmodifiableList(record.user),
+            Collections.unmodifiableList(record.assistantTextBlocks.map(::AnthropicTextBlock)))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        throw IllegalArgumentException("Invalid native replay")
+    }
+}
