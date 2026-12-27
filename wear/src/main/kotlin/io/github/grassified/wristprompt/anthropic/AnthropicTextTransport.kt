@@ -37,8 +37,22 @@ internal class AnthropicTextTransport private constructor(
             AnthropicTextTransport(keys, reply)
     }
 
-    private class Operation(val owner: Job, val epoch: Any) {
+    internal class Operation(val owner: Job, val epoch: Any) {
         val dispatched = AtomicBoolean()
+
+        fun claim(slot: AtomicReference<Operation?>, currentEpoch: () -> Any): Boolean {
+            while (true) {
+                // A replacement can claim the slot between the epoch read and the swap.
+                // Only displace the exact operation observed before validating this lease.
+                val previous = slot.get()
+                if (epoch !== currentEpoch()) return false
+                owner.ensureActive()
+                if (slot.compareAndSet(previous, this)) {
+                    previous?.owner?.cancel()
+                    return true
+                }
+            }
+        }
     }
 
     private val active = AtomicReference<Operation?>()
@@ -72,10 +86,8 @@ internal class AnthropicTextTransport private constructor(
         return try {
             coroutineScope {
                 val op = Operation(coroutineContext.job, lease.epoch)
-                if (lease.epoch !== keys.leaseEpoch.value) return@coroutineScope failed(CHECK_KEY)
                 // Claim the slot before the first suspension, including the vault read.
-                ensureActive()
-                active.getAndSet(op)?.owner?.cancel()
+                if (!op.claim(active) { keys.leaseEpoch.value }) return@coroutineScope failed(CHECK_KEY)
                 val retirement = launch {
                     keys.leaseEpoch.first { it !== lease.epoch }
                     op.owner.cancel()

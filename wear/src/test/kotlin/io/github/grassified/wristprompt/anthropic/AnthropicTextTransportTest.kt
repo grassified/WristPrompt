@@ -15,6 +15,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class AnthropicTextTransportTest {
     private val keys = AnthropicKeyRepository(object : SecretRecord {
@@ -167,6 +168,27 @@ class AnthropicTextTransportTest {
             assertEquals(expected, result.partialText)
             assertFalse("private" in result.toString() || "one" in result.toString())
         }
+    }
+
+    @Test fun retirementDuringClaimCannotCancelReplacement() {
+        val slot = AtomicReference<AnthropicTextTransport.Operation?>()
+        val stale = AnthropicTextTransport.Operation(Job(), lease.epoch)
+        val replacement = AnthropicTextTransport.Operation(Job(), Any())
+        var epoch = stale.epoch
+
+        val claimed = stale.claim(slot) {
+            val observed = epoch
+            if (observed === stale.epoch) {
+                // Rotate and start a replacement before the stale epoch read returns.
+                epoch = replacement.epoch
+                assertTrue(replacement.claim(slot) { epoch })
+            }
+            observed
+        }
+
+        assertFalse(claimed)
+        assertSame(replacement, slot.get())
+        assertTrue(replacement.owner.isActive)
     }
 
     @Test(timeout = 10000) fun newerOperationSupersedesPendingVaultRead() = runBlocking {
