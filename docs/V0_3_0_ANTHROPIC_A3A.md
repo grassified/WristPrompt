@@ -33,7 +33,9 @@ The synthetic factories terminate requests in application interceptors before DN
   clean EOF. Reject model changes, nonempty citations, incomplete blocks,
   unsupported events or blocks, refusal, truncation and trailing data events.
   Completed carries native text blocks in order and their concatenation.
-  Incomplete has no replay blocks. Never rebuild boundaries from display text.
+  Incomplete has no replay blocks. On read failure, retain bounded decoded text
+  for display only, even after message_stop. Supersession and retirement discard
+  partial text. Never rebuild boundaries from display text.
 
 ## Operation ownership and errors
 

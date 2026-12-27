@@ -153,10 +153,20 @@ class AnthropicTextTransportTest {
             assertEquals(expected, problem(result))
             assertFalse("private" in result.toString())
         }
-        val broken = AnthropicTextTransport.synthetic(keys) { req, _ ->
-            reply(req, wire) { eof -> if (eof) throw IOException("private") }
+    }
+
+    @Test fun readFailurePreservesOnlyBoundedDisplayTextEvenAfterMessageStop(): Unit = runBlocking {
+        for ((input, expected) in listOf(partial to "one🌙", wire to "one🌙 two")) {
+            val broken = AnthropicTextTransport.synthetic(keys) { req, _ ->
+                reply(req, input, fragment = 3) { eof -> if (eof) throw IOException("private") }
+            }
+            val preview = StringBuilder()
+            val result = broken.send { preview.append(it) } as AnthropicResult.Incomplete
+            assertEquals(CHECK_CONNECTION, result.problem)
+            assertEquals(expected, preview.toString())
+            assertEquals(expected, result.partialText)
+            assertFalse("private" in result.toString() || "one" in result.toString())
         }
-        assertEquals(CHECK_CONNECTION, problem(broken.send()))
     }
 
     @Test(timeout = 10000) fun newerOperationSupersedesPendingVaultRead() = runBlocking {
@@ -184,13 +194,14 @@ class AnthropicTextTransportTest {
     }
 
     @Test(timeout = 15000) fun stopRetirementAndSupersessionCancelActualCallBeforeLateEof() = runBlocking {
-        for (action in listOf("stop", "supersede", "rotate", "remove")) {
+        for (action in listOf("stop", "supersede", "supersedeAtEof", "rotate", "remove")) {
             if (action == "remove") discover()
             val reading = CompletableDeferred<Call>()
             val cancelled = CompletableDeferred<Unit>()
             val transport = AnthropicTextTransport.synthetic(keys) { req, call ->
                 reply(req, wire) { eof ->
-                    if (eof && reading.complete(call)) {
+                    // Supersede while the first bytes are blocked. Other cases race clean EOF.
+                    if (eof == (action != "supersede") && reading.complete(call)) {
                         val until = System.nanoTime() + 3_000_000_000L
                         while (!call.isCanceled() && System.nanoTime() < until) Thread.sleep(2)
                         assertTrue(call.isCanceled())
@@ -198,17 +209,23 @@ class AnthropicTextTransportTest {
                     }
                 }
             }
-            val first = async { transport.send() }
+            val previews = mutableListOf<String>()
+            val first = async { transport.send { previews.add(it) } }
             val call = reading.await()
             when (action) {
                 "stop" -> first.cancel()
-                "supersede" -> assertTrue(transport.send() is AnthropicResult.Completed)
+                "supersede", "supersedeAtEof" -> assertTrue(transport.send() is AnthropicResult.Completed)
                 "rotate" -> rotate()
                 "remove" -> keys.remove()
             }
             cancelled.await()
             assertTrue(call.isCanceled())
-            if (action == "stop") first.cancelAndJoin() else assertEquals(CANCELLED, problem(first.await()))
+            if (action == "stop") first.cancelAndJoin() else {
+                val result = first.await() as AnthropicResult.Incomplete
+                assertEquals(CANCELLED, result.problem)
+                assertEquals("", result.partialText)
+            }
+            if (action == "supersede") assertTrue(previews.isEmpty())
         }
     }
 }

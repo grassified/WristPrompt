@@ -123,40 +123,43 @@ internal class AnthropicTextTransport private constructor(
         model: AnthropicModel,
         op: Operation,
         previewDelta: (String) -> Unit,
-    ): AnthropicResult = try {
-        call.execute().use { response ->
-            fun reject(problem: AnthropicProblem): AnthropicResult {
-                call.cancel()
-                return failed(problem)
-            }
-            if (!current(op)) return@use reject(CANCELLED)
-            if (response.code != 200) return@use reject(AnthropicProblem.http(response.code))
-            if (response.headers.values(WORKSPACE) != listOf(workspace)) return@use reject(CHECK_ACCESS)
-            val encoding = response.headers.values("Content-Encoding")
-            val type = response.headers.values("Content-Type").singleOrNull()
-            if (type == null || !SSE.matches(type) ||
-                (encoding.isNotEmpty() && !encoding.singleOrNull().equals("identity", true))
-            ) return@use reject(MALFORMED)
-
-            val stream = AnthropicStream(model, op.owner)
-            val source = response.body.source()
-            val buffer = ByteArray(8192)
-            while (current(op)) {
-                val count = source.read(buffer)
-                if (!current(op)) return@use reject(CANCELLED)
-                if (call.isCanceled()) return@use reject(CHECK_CONNECTION)
-                if (count == -1) return@use stream.finish()
-                if (!stream.feed(buffer, count = count)) {
+    ): AnthropicResult {
+        val stream = AnthropicStream(model, op.owner)
+        try {
+            call.execute().use { response ->
+                fun reject(problem: AnthropicProblem): AnthropicResult {
                     call.cancel()
-                    return@use stream.finish()
+                    return failed(problem)
                 }
-                val delta = stream.takePreviewDelta()
-                if (delta.isNotEmpty() && current(op)) previewDelta(delta)
+                if (!current(op)) return reject(CANCELLED)
+                if (response.code != 200) return reject(AnthropicProblem.http(response.code))
+                if (response.headers.values(WORKSPACE) != listOf(workspace)) return reject(CHECK_ACCESS)
+                val encoding = response.headers.values("Content-Encoding")
+                val type = response.headers.values("Content-Type").singleOrNull()
+                if (type == null || !SSE.matches(type) ||
+                    (encoding.isNotEmpty() && !encoding.singleOrNull().equals("identity", true))
+                ) return reject(MALFORMED)
+
+                val source = response.body.source()
+                val buffer = ByteArray(8192)
+                while (current(op)) {
+                    val count = source.read(buffer)
+                    if (!current(op)) return reject(CANCELLED)
+                    if (call.isCanceled()) throw IOException()
+                    if (count == -1) return@use
+                    if (!stream.feed(buffer, count = count)) {
+                        call.cancel()
+                        return@use
+                    }
+                    val delta = stream.takePreviewDelta()
+                    if (delta.isNotEmpty() && current(op)) previewDelta(delta)
+                }
+                return reject(CANCELLED)
             }
-            reject(CANCELLED)
+        } catch (_: IOException) {
+            return stream.finish(transportInterrupted = true)
         }
-    } catch (_: IOException) {
-        failed(CHECK_CONNECTION)
+        return stream.finish()
     }
 }
 
