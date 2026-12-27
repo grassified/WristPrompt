@@ -21,7 +21,7 @@ import io.github.grassified.wristprompt.anthropic.NativeModel
 @Composable
 internal fun AnthropicPickerScreen(model: AnthropicPicker, back: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
-    DisposableEffect(model) { onDispose { model.reset() } }
+    DisposableEffect(model) { onDispose { model.leave() } }
     var pending by remember { mutableStateOf<((CharSequence) -> Unit)?>(null) }
     var unavailable by remember { mutableStateOf(false) }
     val input = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -53,7 +53,8 @@ internal fun AnthropicPickerScreen(model: AnthropicPicker, back: () -> Unit) {
     ShellList(Modifier.fillMaxSize(), scroll) {
         action("Back", onClick = back)
         item { ShellText("Anthropic models", heading = true) }
-        paragraphs("Direct API billing · Send unavailable")
+        paragraphs(if (model.forInference) "Direct API billing · Tap a model to use it for one-turn text."
+            else "Direct API billing · Send unavailable")
         if (!model.enabled) {
             paragraphs("Discovery disabled.")
             return@ShellList

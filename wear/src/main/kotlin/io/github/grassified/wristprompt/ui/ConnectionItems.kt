@@ -22,7 +22,7 @@ internal fun ShellListScope.connectionItems(
     item { ShellText("Provider and billing", heading = true) }
     if (switchMessage != null) item { ShellText(switchMessage) }
     val current = routeState.selection?.route
-    for (route in InferenceRoute.entries) item {
+    for (route in InferenceRoute.entries.filter { it != InferenceRoute.ANTHROPIC_API_KEY || proof.anthropicRoute != null }) item {
         RadioButton(
             selected = route == current,
             onSelect = { if (route != current) onRoute(route) },
@@ -30,6 +30,7 @@ internal fun ShellListScope.connectionItems(
             modifier = Modifier.fillMaxWidth(),
             label = { Text(route.label()) },
             secondaryLabel = { Text(when (route) {
+                InferenceRoute.ANTHROPIC_API_KEY -> "Direct API billing"
                 InferenceRoute.CHATGPT_PLAN -> "OpenAI"
                 InferenceRoute.OPENAI_API_KEY -> "Separate API billing"
                 InferenceRoute.OPENROUTER_API_KEY -> "Chat unavailable"
@@ -111,6 +112,7 @@ internal fun ShellListScope.openRouterKeyItems(
 }
 
 internal fun InferenceRoute.label(): String = when (this) {
+    InferenceRoute.ANTHROPIC_API_KEY -> "Anthropic API key"
     InferenceRoute.CHATGPT_PLAN -> "ChatGPT plan"
     InferenceRoute.OPENAI_API_KEY -> "OpenAI API key"
     InferenceRoute.OPENROUTER_API_KEY -> "OpenRouter API key"
@@ -118,9 +120,10 @@ internal fun InferenceRoute.label(): String = when (this) {
 
 internal fun ShellListScope.anthropicKeyItems(
     state: AnthropicKeyState, status: AnthropicSetupStatus, model: AnthropicKeySettingsViewModel,
+    chatEnabled: Boolean,
 ) {
     item { ShellText("Anthropic API key", heading = true) }
-    paragraphs("Direct Anthropic API billing · Chat unavailable")
+    paragraphs(if (chatEnabled) "Direct Anthropic API billing · Single turn" else "Direct Anthropic API billing · Chat unavailable")
     val busy = status in setOf(AnthropicSetupStatus.CHECKING, AnthropicSetupStatus.REQUESTING, AnthropicSetupStatus.REMOVING)
     if (state.storageError) {
         paragraphs("Anthropic secure storage unavailable. Check storage before trying again.")

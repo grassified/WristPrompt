@@ -4,6 +4,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.grassified.wristprompt.auth.ActiveRouteRepository
+import io.github.grassified.wristprompt.auth.InferenceRoute
+import io.github.grassified.wristprompt.auth.RouteSelection
 import io.github.grassified.wristprompt.auth.AnthropicKeyLease
 import io.github.grassified.wristprompt.auth.AnthropicKeyRepository
 import io.github.grassified.wristprompt.bridge.SafeDiagnostics
@@ -55,7 +58,11 @@ internal class AnthropicPicker(
     private val keys: AnthropicKeyRepository,
     private val store: DataStore<Preferences>,
     private val catalog: AnthropicCatalog?,
+    private val routes: ActiveRouteRepository? = null,
 ) : ViewModel() {
+    private val native = routes?.anthropic
+    private var discoveryRoute: RouteSelection? = null
+    val forInference get() = native != null
     val enabled get() = catalog != null
     private val mutable = MutableStateFlow(PickerState())
     val state = mutable.asStateFlow()
@@ -67,6 +74,11 @@ internal class AnthropicPicker(
         viewModelScope.launch {
             keys.leaseEpoch.collect { synchronize() }
         }
+        if (native != null && routes != null) viewModelScope.launch {
+            routes.state.collect {
+                if (discoveryRoute != null && discoveryRoute != routes.state.value.availableSelection) leave()
+            }
+        }
     }
 
     private fun synchronize() {
@@ -74,6 +86,13 @@ internal class AnthropicPicker(
     }
 
     fun reset() {
+        native?.invalidate()
+        leave()
+    }
+
+    // Discard picker state and the secret lease. Only a committed, key-free target survives navigation.
+    fun leave() {
+        discoveryRoute = null
         operation?.cancel()
         scope = null
         epoch = keys.leaseEpoch.value
@@ -82,7 +101,8 @@ internal class AnthropicPicker(
 
     private fun accepts(snapshot: PickerState): Boolean {
         synchronize()
-        return enabled && state.value === snapshot
+        return enabled && state.value === snapshot &&
+            (discoveryRoute == null || discoveryRoute == routes?.state?.value?.availableSelection)
     }
 
     fun stop(snapshot: PickerState) {
@@ -101,6 +121,11 @@ internal class AnthropicPicker(
         val workspace = snapshot.workspace ?: return
         if (!accepts(snapshot)) return
         reset()
+        if (native != null) {
+            discoveryRoute = routes?.state?.value?.availableSelection?.takeIf {
+                it.route == InferenceRoute.ANTHROPIC_API_KEY
+            } ?: return
+        }
         val pending = PickerState(workspace, loading = true)
         mutable.value = pending
         operation = viewModelScope.launch {
@@ -133,14 +158,15 @@ internal class AnthropicPicker(
     }
 
     fun select(snapshot: PickerState, id: String) =
-        save(snapshot, id) { select(it, id) }
+        save(snapshot, id, selecting = true) { select(it, id) }
 
     fun favorite(snapshot: PickerState, id: String, add: Boolean) =
         save(snapshot, id) { favorite(it, id, add) }
 
-    private fun save(snapshot: PickerState, id: String, edit: ModelScope.(MutablePreferences) -> Unit) {
+    private fun save(snapshot: PickerState, id: String, selecting: Boolean = false, edit: ModelScope.(MutablePreferences) -> Unit) {
         val owner = scope ?: return
         if (!accepts(snapshot) || snapshot.saving || snapshot.rows?.any { it.id == id } != true) return
+        if (selecting) native?.invalidate()
         val pending = snapshot.copy(saving = true, error = null)
         mutable.value = pending
         operation = viewModelScope.launch {
@@ -149,7 +175,11 @@ internal class AnthropicPicker(
                     store.edit { owner.edit(it) }
                 }
                 if (saved != null && isActive && accepts(pending)) {
-                    mutable.value = snapshot.copy(preferences = owner.read(saved, snapshot.rows), error = null)
+                    val preferences = owner.read(saved, snapshot.rows)
+                    if (selecting && preferences.selected == id) discoveryRoute?.let { selection ->
+                        native?.select(selection, checkNotNull(snapshot.workspace), snapshot.rows.single { it.id == id }, owner.lease)
+                    }
+                    mutable.value = snapshot.copy(preferences = preferences, error = null)
                 }
             } catch (e: CancellationException) {
                 throw e

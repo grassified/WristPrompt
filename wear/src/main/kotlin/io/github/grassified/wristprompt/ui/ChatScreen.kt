@@ -222,7 +222,9 @@ internal fun ComposerScreen(
         val generationSupported = state.models.firstOrNull { it.slug == state.selectedSlug }?.let {
             it.imageGeneration != null && it.imageGeneration == OpenAiGeneration.capability(it.slug, state.mode)
         } == true
-        if (ui.billing != "OpenRouter API key" && !generationSupported) {
+        if (ui.billing == "Anthropic API key") {
+            item { ShellText("Single turn · This message and reply stay in memory only.") }
+        } else if (ui.billing != "OpenRouter API key" && !generationSupported) {
             item { ShellText("Image generation unavailable for this route/model. Requires a reviewed OpenAI API model.") }
         } else if (generationSupported) {
             item { ShellText("Generate a new image from this text. Uses separate OpenAI API billing. Input photos are not supported.") }
@@ -232,6 +234,6 @@ internal fun ComposerScreen(
         }
         action("Back to chat") { navigation.open(Surface.CHAT) }
         item { ShellText("Unsent drafts are discarded when the app process ends.") }
-        action("Discard draft and photos") { proof.discardDraft(); navigation.open(Surface.CHAT) }
+        action(if (ui.billing == "Anthropic API key") "Discard draft" else "Discard draft and photos") { proof.discardDraft(); navigation.open(Surface.CHAT) }
     }
 }

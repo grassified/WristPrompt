@@ -27,7 +27,8 @@ data class HistoryScope(val owner: String, val route: InferenceRoute) {
     constructor(owner: String, mode: CredentialMode) : this(owner, InferenceRoute.openAi(mode))
     val mode get() = checkNotNull(route.openAiMode)
 
-    fun canView(key: ConversationKey) = key.owner == owner && key.provider != null && key.replayFormat != null &&
+    fun canView(key: ConversationKey) = route != InferenceRoute.ANTHROPIC_API_KEY &&
+        key.route != InferenceRoute.ANTHROPIC_API_KEY.name && key.owner == owner && key.provider != null && key.replayFormat != null &&
         if (route == InferenceRoute.OPENROUTER_API_KEY) {
             key.route == route.name && key.provider == OpenRouterReplayCodec.PROVIDER
         } else {

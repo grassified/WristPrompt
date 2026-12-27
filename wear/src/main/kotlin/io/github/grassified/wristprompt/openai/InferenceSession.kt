@@ -1,10 +1,14 @@
 package io.github.grassified.wristprompt.openai
 
+import io.github.grassified.wristprompt.anthropic.*
+import io.github.grassified.wristprompt.auth.ActiveRouteRepository
 import io.github.grassified.wristprompt.bridge.SafeDiagnostics
 import io.github.grassified.wristprompt.auth.OpenRouterKeyLease
 import io.github.grassified.wristprompt.openrouter.OpenRouterTextRoute
 import io.github.grassified.wristprompt.openrouter.PreparedOpenRouterText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -92,6 +96,45 @@ class InferenceSession(
     suspend fun image(catalog: PreparedCatalog, selected: String, input: List<JsonObject>,
         onProgress: suspend (StreamResult) -> Unit): StreamResult =
         generate(catalog, selected, input, InferenceConfiguration(), {}, onProgress, image = true)
+
+    internal suspend fun anthropicText(
+        routes: ActiveRouteRepository, target: AnthropicTarget, prompt: String,
+        authorized: () -> Boolean, preview: (String) -> Unit, accept: (AnthropicResult) -> Unit,
+    ) = coroutineScope {
+        val owner = currentCoroutineContext().job
+        val route = routes.anthropic ?: throw CancellationException()
+        fun current() = owner.isActive && authorized() &&
+            route.current(target, routes.state.value.availableSelection)
+        register(owner, null)
+        try {
+            generation.withLock {
+                if (!current()) throw CancellationException()
+                val lease = route.keys.credential()?.takeIf(target::matches) ?: throw CancellationException()
+                val request = AnthropicMessages(AnthropicModel(target.model.id), prompt, maxTokens = 1024)
+                val result = route.transport.streamOwned(lease, target.workspace, target.model, request, ::current) { delta ->
+                    withContext(Dispatchers.Main.immediate) {
+                        routes.withSelection(target.route) {
+                            route.keys.publishIfActive(lease) {
+                                if (!current()) throw CancellationException()
+                                preview(delta)
+                            }
+                        }
+                    }
+                }
+                // Serialize the actual UI commit with retirement, not just the HTTP return.
+                routes.withSelection(target.route) {
+                    route.keys.withCurrent(lease) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!current()) throw CancellationException()
+                            accept(result)
+                        }
+                    } ?: throw CancellationException()
+                }
+            }
+        } finally {
+            release(owner)
+        }
+    }
 
     internal suspend fun openRouterText(
         route: OpenRouterTextRoute,

@@ -31,6 +31,7 @@ internal fun shellPresentation(
     val route = if (routeState == null) InferenceRoute.openAi(key.mode).takeIf { key.loaded && !key.storageError } else selected?.route
     val mode = route?.openAiMode
     val plan = mode == CredentialMode.CHATGPT_PLAN
+    val native = route == InferenceRoute.ANTHROPIC_API_KEY
     val openRouter = route == InferenceRoute.OPENROUTER_API_KEY
     val storageError = routeState?.storageError == true ||
         (key.storageError && (routeState == null || mode == CredentialMode.OPENAI_API_KEY))
@@ -45,6 +46,7 @@ internal fun shellPresentation(
         storageError -> "Secure storage unavailable"
         !loaded -> "Loading connection…"
         changing -> "Updating connection…"
+        native -> "Choose an Anthropic model."
         openRouter -> "OpenRouter chat unavailable"
         plan && accounts.storageError -> "Secure storage unavailable"
         plan && accounts.signingOut -> "Signing out…"
@@ -71,12 +73,14 @@ internal fun shellPresentation(
         billing = when {
             storageError && route == null -> "Billing mode unavailable"
             route == null -> "Loading billing mode…"
+            native -> "Anthropic API key"
             openRouter -> "OpenRouter API key"
             plan -> "ChatGPT plan"
             else -> "OpenAI API"
         },
         billingNote = when {
             storageError || !loaded -> "Requests blocked"
+            native -> "Direct API billing"
             openRouter -> "Chat unavailable"
             plan -> "Eligible plan usage"
             else -> "Separate API billing"
@@ -95,6 +99,7 @@ internal fun shellPresentation(
         showRemoveKey = key.configured,
         recovery = when {
             storageError || (plan && accounts.storageError) -> errorPresentation(ApiProblem.STORAGE)
+            native -> ErrorPresentation(status, action = RecoveryAction.CHOOSE_MODEL)
             openRouter -> ErrorPresentation("OpenRouter chat is unavailable in this build.", action = RecoveryAction.ACCOUNT)
             !loaded || changing || !matchingProof || (plan && (accounts.signingOut || accounts.authorizing)) ->
                 ErrorPresentation(status, action = null)

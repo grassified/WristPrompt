@@ -38,8 +38,9 @@ import io.github.grassified.wristprompt.bridge.WatchAuthViewModel
 import io.github.grassified.wristprompt.bridge.WatchAuthState
 import io.github.grassified.wristprompt.openai.*
 import io.github.grassified.wristprompt.openrouter.OPENROUTER_ACTIVATION_POLICY_VERSION
-import io.github.grassified.wristprompt.anthropic.AnthropicCatalog
 import io.github.grassified.wristprompt.anthropic.AnthropicPicker
+import io.github.grassified.wristprompt.anthropic.AnthropicTarget
+import io.github.grassified.wristprompt.anthropic.ANTHROPIC_BILLING_POLICY
 import io.github.grassified.wristprompt.anthropicModels
 import io.github.grassified.wristprompt.openrouter.OpenRouterCatalogViewModel
 import io.github.grassified.wristprompt.openrouter.OpenRouterPublicCatalog
@@ -81,7 +82,8 @@ internal fun WearShell(auth: WatchAuthViewModel, settings: ApiKeySettingsViewMod
     val nativePicker: AnthropicPicker = viewModel(factory = viewModelFactory {
         initializer {
             val app = context.applicationContext as io.github.grassified.wristprompt.WristPromptApplication
-            AnthropicPicker(app.anthropicKeys, app.anthropicModels, AnthropicCatalog.production(app.anthropicKeys))
+            AnthropicPicker(app.anthropicKeys, app.anthropicModels,
+                app.routes.anthropic?.catalog, app.routes)
         }
     })
     val catalog: OpenRouterCatalogViewModel = viewModel(factory = viewModelFactory {
@@ -170,7 +172,15 @@ internal fun WearShellContent(
     val routerSelection = textRoute?.target?.collectAsStateWithLifecycle()?.value
     val routerKey = textRoute?.keyState?.collectAsStateWithLifecycle()?.value
     val target = routerSelection?.takeIf { textRoute.isCurrent(it) }
-    val state = if (catalogRoute) nativeState.copy(selectedSlug = target?.model?.id) else nativeState
+    val anthropicRoute = selectorState.selection?.route == InferenceRoute.ANTHROPIC_API_KEY
+    val nativeKey = proof.anthropicRoute?.keys?.state?.collectAsStateWithLifecycle()?.value
+    val selectedNative by proof.nativeTarget.collectAsStateWithLifecycle()
+    val native = selectedNative?.takeIf { proof.anthropicRoute?.current(it, selectorState.availableSelection) == true }
+    val state = when {
+        anthropicRoute -> nativeState.copy(selectedSlug = native?.model?.id)
+        catalogRoute -> nativeState.copy(selectedSlug = target?.model?.id)
+        else -> nativeState
+    }
     val routeContextReady = routeState == null || routeState.selection?.let {
         state.modeRevision == it.revision && (activeMode == null || state.mode == activeMode)
     } == true
@@ -195,7 +205,12 @@ internal fun WearShellContent(
     }
     val connectionChanging = changing || selecting
     val baseUi = shellPresentation(accounts, key, state, bridge, connectionChanging, routeState)
-    val ui = if (catalogRoute && textRoute != null) {
+    val ui = if (anthropicRoute && !selectorState.storageError && nativeKey?.configured != true) {
+        val status = if (nativeKey?.storageError == true) "Recheck Anthropic secure storage." else "Set up an Anthropic key."
+        baseUi.copy(status = status, recovery = ErrorPresentation(status, action = RecoveryAction.ACCOUNT))
+    } else if (anthropicRoute && native != null && routeContextReady && !connectionChanging) {
+        baseUi.copy(model = native.model.name, status = "Single turn · Not saved", recovery = null, proofAvailable = true)
+    } else if (catalogRoute && textRoute != null) {
         val ready = textRoute.inferenceAccepted && target != null && !connectionChanging && routeContextReady
         val status = when {
             routerKey?.configured != true -> "Set up an OpenRouter key."
@@ -257,11 +272,12 @@ internal fun WearShellContent(
                         }
                     surface == Surface.CHAT -> ChatScreen(proof, state, ui, navigation, supplementalGuidance, presentationMetrics)
                     surface == Surface.COMPOSER -> ComposerScreen(proof, state, ui, navigation,
-                        interruptedInput, inputUnavailable, write, photos.takeUnless { catalogRoute && textRoute?.inferenceAccepted != true })
-                    surface == Surface.IMAGES && photos != null -> ImagesScreen(photos, proof, navigation)
+                        interruptedInput, inputUnavailable, write, photos.takeUnless { anthropicRoute || catalogRoute && textRoute?.inferenceAccepted != true })
+                    surface == Surface.IMAGES && photos != null && !anthropicRoute -> ImagesScreen(photos, proof, navigation)
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
-                    surface == Surface.ANTHROPIC_MODELS && nativePicker != null -> AnthropicPickerScreen(nativePicker, back)
+                    nativePicker != null && (surface == Surface.ANTHROPIC_MODELS ||
+                        (surface == Surface.MODELS && anthropicRoute)) -> AnthropicPickerScreen(nativePicker, back)
                     surface in setOf(Surface.MODELS, Surface.OPENROUTER_CATALOG) && catalogRoute && openRouterCatalog != null ->
                         OpenRouterCatalogScreen(openRouterCatalog, back, favorites)
                     else -> ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, surface)) {
@@ -273,8 +289,8 @@ internal fun WearShellContent(
                             Surface.MENU -> {
                                 item { ShellText("Menu", heading = true) }
                                 action("New Chat", onClick = interaction::newChat)
-                                action("Chats") { proof.refreshHistory(); navigation.open(Surface.HISTORY) }
-                                photos.takeUnless { catalogRoute && textRoute?.inferenceAccepted != true }?.let { library ->
+                                if (!anthropicRoute) action("Chats") { proof.refreshHistory(); navigation.open(Surface.HISTORY) }
+                                photos.takeUnless { anthropicRoute || catalogRoute && textRoute?.inferenceAccepted != true }?.let { library ->
                                     action("Photos") { if (library.begin(proof)) navigation.open(Surface.IMAGES) }
                                 }
                                 action("Account & Connection") { navigation.open(Surface.CONNECTION) }
@@ -284,7 +300,8 @@ internal fun WearShellContent(
                                 item { ShellText("Settings & About", heading = true) }
                                 item { ShellText("About WristPrompt", heading = true) }
                                 item { ShellText("WristPrompt · ${appVersion}") }
-                                paragraphs("Chats are saved privately on this watch. Use Chats to reopen, rename or delete them. Unsent drafts are not saved after the app process ends.")
+                                if (anthropicRoute) paragraphs("Anthropic turns stay in memory only.")
+                                else paragraphs("Chats are saved privately on this watch. Use Chats to reopen, rename or delete them. Unsent drafts are not saved after the app process ends.")
                                 action("Diagnostics") { navigation.open(Surface.DETAILS) }
                             }
                             Surface.PROOF -> {
@@ -295,7 +312,7 @@ internal fun WearShellContent(
                                 item { ShellText(ui.status) }
                                 ui.account?.let { item { ShellText(it, compact = true) } }
                                 item { ShellText("Model: ${ui.model}", compact = true) }
-                                if (ui.proofAvailable) {
+                                if (ui.proofAvailable && !anthropicRoute) {
                                     if (!state.busy && !chatBusy) {
                                         if (ui.canTest) action("Test inference", onClick = proof::test)
                                         action("Reload models", onClick = proof::loadModels)
@@ -364,8 +381,8 @@ internal fun WearShellContent(
                                     openRouterKeyItems(openRouterState, openRouterStatus, openRouter::request, openRouter::remove)
                                 }
                                 if (anthropic != null && anthropicState != null && anthropicStatus != null) {
-                                    anthropicKeyItems(anthropicState, anthropicStatus, anthropic)
-                                    if (nativePicker?.enabled == true && anthropicState.configured) {
+                                    anthropicKeyItems(anthropicState, anthropicStatus, anthropic, proof.anthropicRoute != null)
+                                    if (anthropicRoute && nativePicker?.enabled == true && anthropicState.configured) {
                                         action("Anthropic models") { navigation.open(Surface.ANTHROPIC_MODELS) }
                                     }
                                 }
@@ -387,7 +404,7 @@ internal fun WearShellContent(
                                         action("Clear failures") { diagnostics.clear() }
                                     }
                                 }
-                                action("Inference proof", !chatBusy) { navigation.open(Surface.PROOF) }
+                                if (!anthropicRoute) action("Inference proof", !chatBusy) { navigation.open(Surface.PROOF) }
                                 ui.account?.let { paragraphs(it) }
                                 paragraphs(billingDisclosure(ui.billing))
                                 paragraphs("Model: ${ui.model}")
@@ -434,7 +451,7 @@ internal fun WearShellContent(
                     }
                 }
             }
-            PrimaryControl(surface, welcome, state, chatBusy, ui, proof, interaction, navigation, target)
+            PrimaryControl(surface, welcome, state, chatBusy, ui, proof, interaction, navigation, target, native)
         }
     }
 }
@@ -443,7 +460,7 @@ internal fun WearShellContent(
 private fun PrimaryControl(
     surface: Surface, welcome: Boolean, state: ProofState, chatBusy: Boolean,
     ui: ShellPresentation, proof: InferenceViewModel, interaction: ShellInteraction, navigation: ShellNavigationViewModel,
-    target: OpenRouterTarget?,
+    target: OpenRouterTarget?, native: AnthropicTarget?,
 ) {
     val action = primaryAction(surface, state.busy || chatBusy, welcome) ?: return
     val textRoute = proof.openRouterTextRoute?.takeIf { ui.billing == "OpenRouter API key" }
@@ -464,8 +481,25 @@ private fun PrimaryControl(
         val ready by sendSource.first.collectAsStateWithLifecycle(initialValue = sendSource.second)
         ready && ui.proofAvailable && state.selectedSlug != null
     } else true
-    var disclosure by remember(surface, target) { mutableStateOf(false) }
-    val needsActivation = textRoute != null && target != null && !textRoute.canDispatch(target)
+    val operationEpoch = proof.operationEpoch
+    val reviewed = if (native != null && action == PrimaryAction.SEND) proof.chat.collectAsStateWithLifecycle().value else null
+    val consent by proof.nativeConsent.collectAsStateWithLifecycle()
+    var disclosure by remember(surface, target, native) { mutableStateOf(false) }
+    val needsActivation = (native != null && consent !== native) ||
+        (textRoute != null && target != null && !textRoute.canDispatch(target))
+    if (disclosure && action == PrimaryAction.SEND && native != null) {
+        AlertDialog(visible = true, onDismissRequest = { disclosure = false },
+            title = { Text("Direct Anthropic API billing") }) {
+            item { ShellText(native.model.id) }
+            item { ShellText(native.workspace) }
+            item { ShellText("Each Send shares this message with Anthropic and may charge this workspace. Stop may not prevent charges. Single turn only, no saved chat.") }
+            item { Button(onClick = {
+                proof.acceptNativeBilling(native, ANTHROPIC_BILLING_POLICY)
+                disclosure = false
+            }, modifier = Modifier.fillMaxWidth(), label = { Text("Agree for this session") }) }
+            item { Button(onClick = { disclosure = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Cancel") }) }
+        }
+    }
     if (disclosure && action == PrimaryAction.SEND && textRoute != null && target != null) {
         AlertDialog(visible = true, onDismissRequest = { disclosure = false },
             title = { Text("Experimental OpenRouter") }) {
@@ -504,9 +538,13 @@ private fun PrimaryControl(
         } else when (action) {
             PrimaryAction.ASK -> interaction::ask
             PrimaryAction.SEND -> {
-                { if (needsActivation) disclosure = true else interaction.send() }
+                {
+                    if (needsActivation) disclosure = true
+                    else if (native != null && reviewed != null) proof.sendNative(native, reviewed) { navigation.open(Surface.CHAT) }
+                    else if (proof.operationEpoch == operationEpoch && proof.nativeTarget.value == null) interaction.send()
+                }
             }
-            PrimaryAction.STOP -> interaction::stop
+            PrimaryAction.STOP -> interaction.stopAction()
         }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
             if (action == PrimaryAction.STOP) stateDescription = state.operationDescription()
         },

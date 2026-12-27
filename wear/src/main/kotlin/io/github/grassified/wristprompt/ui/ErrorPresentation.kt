@@ -65,6 +65,8 @@ private fun openRouterError(problem: ApiProblem): ErrorPresentation = when (prob
 }
 
 internal fun chatError(chat: ChatState): ErrorPresentation? = when {
+    chat.nativeNotice != null -> ErrorPresentation(chat.nativeNotice,
+        if (chat.partial.isEmpty()) null else "Incomplete output · Display only.", action = null)
     chat.openRouter && chat.stage == ChatStage.COMPOSING && chat.problem != null -> openRouterError(chat.problem)
     chat.problem in setOf(ApiProblem.GENERATION_OUTPUT, ApiProblem.GENERATION_UNSUPPORTED, ApiProblem.GENERATION_PROMPT, ApiProblem.IMAGES_UNSUPPORTED, ApiProblem.IMAGE_UNAVAILABLE, ApiProblem.IMAGE_LIMIT, ApiProblem.IMAGE_TEXT_REQUIRED) -> errorPresentation(chat.problem!!)
     chat.problem == ApiProblem.THINKING_UNSUPPORTED -> errorPresentation(ApiProblem.THINKING_UNSUPPORTED)

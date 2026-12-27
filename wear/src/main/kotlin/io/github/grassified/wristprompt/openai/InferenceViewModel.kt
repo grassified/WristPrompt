@@ -2,6 +2,7 @@ package io.github.grassified.wristprompt.openai
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.grassified.wristprompt.anthropic.*
 import io.github.grassified.wristprompt.auth.ActiveRouteRepository
 import io.github.grassified.wristprompt.auth.CredentialMode
 import io.github.grassified.wristprompt.auth.InferenceRoute
@@ -101,15 +102,32 @@ class InferenceViewModel internal constructor(
     private var restoreOnStartup = true
     private var openRouterHistoryGeneration: Long? = null
     private var inFlightOpenRouter: Pair<Long, OpenRouterTarget>? = null
+    internal val anthropicRoute = routes?.anthropic
+    private val nativeAccess = anthropicRoute?.let { route ->
+        combine(route.target, route.keys.leaseEpoch, checkNotNull(routes).state) { target, _, state ->
+            target?.takeIf { route.current(it, state.availableSelection) }
+        }
+    } ?: flowOf(null)
+    private val mutableNative = MutableStateFlow<AnthropicTarget?>(null)
+    internal val nativeTarget = mutableNative.asStateFlow()
+    private val consent = MutableStateFlow<AnthropicTarget?>(null)
+    internal val nativeConsent = consent.asStateFlow()
+    internal var nativeResult: AnthropicResult.Completed? = null
+        private set
+    internal val operationEpoch get() = epoch
+
     private val openRouterAccess = openRouterTextRoute?.keyState?.map { key ->
         key.generation.takeIf { key.configured && !key.storageError }
     } ?: flowOf(null)
     init {
         routes?.let { viewModelScope.launch { it.load() } }
         viewModelScope.launch {
-            combine(accounts, openRouterAccess) { account, keyGeneration ->
-                account to keyGeneration.takeIf { account.route == InferenceRoute.OPENROUTER_API_KEY }
-            }.distinctUntilChanged().collectLatest { (account, keyGeneration) ->
+            combine(accounts, openRouterAccess, nativeAccess) { account, keyGeneration, native ->
+                Triple(account, keyGeneration.takeIf { account.route == InferenceRoute.OPENROUTER_API_KEY },
+                    native?.takeIf { account.route == it.route.route && account.modeRevision == it.route.revision })
+            }.distinctUntilChanged().collectLatest { (account, keyGeneration, native) ->
+                consent.value = null
+                mutableNative.value = native
                 val retainDraft = sameContextWithRouteStorageError(account)
                 observedAccess = account
                 cancelOperation()
@@ -121,7 +139,7 @@ class InferenceViewModel internal constructor(
                 mutableHistory.value = ConversationHistory()
                 if (!retainDraft) clearChat()
                 mutableState.value = ProofState(problem = account.problem, mode = account.mode, modeRevision = account.modeRevision)
-                if (account.usable) loadModels()
+                if (account.usable && account.route?.openAiMode != null) loadModels()
                 else if (keyGeneration != null && routeMatches(account)) loadOpenRouterHistory(account, keyGeneration)
             }
         }
@@ -171,6 +189,7 @@ class InferenceViewModel internal constructor(
         onCommitted: () -> Unit = {},
     ): RouteSwitchRequest {
         val repository = routes ?: return RouteSwitchRequest.UNAVAILABLE
+        if (route == InferenceRoute.ANTHROPIC_API_KEY && anthropicRoute == null) return RouteSwitchRequest.UNAVAILABLE
         if (routeSwitching.value || operation?.isActive == true || completionOwner != null ||
             state.value.busy || chat.value.busy
         ) return RouteSwitchRequest.BUSY
@@ -293,7 +312,7 @@ class InferenceViewModel internal constructor(
         null
     } catch (_: ApiFailure) { "Saved thinking level is unsupported. Choose Default or a supported value before Send." }
     fun loadModels() {
-        if (routeSwitching.value || operation?.isActive == true || !accounts.value.usable || !routeMatches(accounts.value)) return
+        if (routeSwitching.value || operation?.isActive == true || !accounts.value.usable || accounts.value.route?.openAiMode == null || !routeMatches(accounts.value)) return
         val priorModel = contextModel ?: state.value.selectedSlug
         val priorConfiguration = conversation.configuration
         val run = ++epoch
@@ -367,12 +386,24 @@ class InferenceViewModel internal constructor(
             } catch (failure: Exception) { failed(run, failure) }
         }
     }
+    internal fun stop(expectedEpoch: Long) {
+        if (expectedEpoch == epoch) stop()
+    }
+
     fun stop() {
         if (completionOwner == epoch) return
         val wasChatBusy = conversation.state.busy
         val wasPreparing = !wasChatBusy && chat.value.busy
         if (!wasChatBusy && !wasPreparing && !state.value.busy) return
         cancelOperation()
+        if (wasChatBusy && observedAccess.route == InferenceRoute.ANTHROPIC_API_KEY) {
+            val target = nativeTarget.value
+            if (target != null && nativeCurrent(target)) {
+                conversation.incompleteNative(AnthropicProblem.CANCELLED.guidance(), cancelled = true)
+                publishChat()
+            } else clearChat()
+            return
+        }
         if (wasChatBusy) { conversation.fail(null, cancelled = true); publishChat() }
         if (wasChatBusy && accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) persistTerminal()
         if (wasPreparing) mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED, openRouter = chat.value.openRouter)
@@ -381,6 +412,7 @@ class InferenceViewModel internal constructor(
     // Input results are accepted only for the context that launched the platform composer.
     fun inputToken(): Long? = inputRevision.takeIf { !cleared && !routeSwitching.value &&
         routeMatches(accounts.value) &&
+        (accounts.value.route != InferenceRoute.ANTHROPIC_API_KEY || nativeTarget.value?.let(::nativeCurrent) == true) &&
         (accounts.value.route != InferenceRoute.OPENROUTER_API_KEY || openRouterTextRoute?.inferenceAccepted == true) &&
         accounts.value == observedAccess && !state.value.busy && !chat.value.busy && chat.value.readOnlyReason == null }
     fun draft(text: String, token: Long = inputRevision) {
@@ -596,8 +628,81 @@ class InferenceViewModel internal constructor(
         }
     }
     fun send(onStarted: () -> Unit = {}) {
-        if (accounts.value.route == InferenceRoute.OPENROUTER_API_KEY) sendOpenRouter(onStarted)
-        else send(false, onStarted)
+        when (accounts.value.route) {
+            InferenceRoute.ANTHROPIC_API_KEY -> nativeTarget.value?.let { sendNative(it, chat.value, onStarted) }
+            InferenceRoute.OPENROUTER_API_KEY -> sendOpenRouter(onStarted)
+            else -> send(false, onStarted)
+        }
+    }
+
+    private fun nativeCurrent(target: AnthropicTarget): Boolean {
+        val access = accounts.value
+        return nativeTarget.value === target && access.route == InferenceRoute.ANTHROPIC_API_KEY &&
+            access.modeRevision == target.route.revision && access.problem == null &&
+            anthropicRoute?.current(target, routes?.state?.value?.availableSelection) == true
+    }
+
+    internal fun acceptNativeBilling(target: AnthropicTarget, policy: Int): Boolean {
+        if (cleared || routeSwitching.value || !nativeCurrent(target)) return false
+        if (policy != ANTHROPIC_BILLING_POLICY) {
+            consent.value = null
+            if (chat.value.busy) stop()
+            return false
+        }
+        consent.value = target
+        return true
+    }
+
+    internal fun sendNative(target: AnthropicTarget, reviewed: ChatState, onStarted: () -> Unit) {
+        val repository = routes ?: return
+        if (cleared || routeSwitching.value || operation?.isActive == true || state.value.busy ||
+            !nativeCurrent(target) || consent.value !== target || accounts.value != observedAccess ||
+            reviewed !== chat.value || !reviewed.canSend || reviewed.messages.isNotEmpty() ||
+            writer != null || historyScope != null || prepared != null || conversation.configuration != InferenceConfiguration()
+        ) return
+        if (imageSelection.selected.value.isNotEmpty()) {
+            mutableChat.value = reviewed.copy(nativeNotice = "Remove photos before sending text to Anthropic.")
+            return
+        }
+        val run = ++epoch
+        fun current() = epoch == run && consent.value === target && nativeCurrent(target)
+        conversation.beginNative()
+        inputRevision++
+        publishChat()
+        launchOperation {
+            try {
+                onStarted()
+                session.anthropicText(repository, target, reviewed.draft, ::current, preview = { delta ->
+                    conversation.progress(conversation.state.partial + delta)
+                    publishChat()
+                }) { result ->
+                    when (result) {
+                        is AnthropicResult.Completed -> {
+                            conversation.finishNative(result)
+                            nativeResult = result
+                        }
+                        is AnthropicResult.Incomplete -> conversation.incompleteNative(result.problem.guidance(),
+                            result.partialText, result.problem == AnthropicProblem.CANCELLED)
+                    }
+                    publishChat()
+                }
+            } catch (failure: Exception) {
+                if (run == epoch && conversation.state.busy) {
+                    if (!current()) clearChat()
+                    else {
+                        val problem = when (failure) {
+                            is CancellationException -> AnthropicProblem.CANCELLED
+                            is SecureStorageException -> AnthropicProblem.CHECK_STORAGE
+                            is IllegalArgumentException -> AnthropicProblem.CHECK_REQUEST
+                            else -> AnthropicProblem.PROVIDER_ERROR
+                        }
+                        conversation.incompleteNative(problem.guidance(), cancelled = failure is CancellationException)
+                        publishChat()
+                    }
+                }
+                if (failure is CancellationException) throw failure
+            }
+        }
     }
 
     private fun sendOpenRouter(onStarted: () -> Unit) {
@@ -957,6 +1062,7 @@ class InferenceViewModel internal constructor(
         mutableChat.value = conversation.state.copy(openRouter = observedAccess.route == InferenceRoute.OPENROUTER_API_KEY)
     }
     private fun clearChat() {
+        nativeResult = null
         mutableSentImageScope.value++
         imageSelection.clear()
         inputRevision++; contextModel = null; writer = null; conversation.reset()
@@ -976,7 +1082,13 @@ class InferenceViewModel internal constructor(
         // Final owner destruction is distinct from stopping UI observation or recreation.
         // Invalidate callbacks synchronously, before cancelled IO children finish unwinding.
         cleared = true
+        consent.value = null
+        mutableNative.value = null
         cancelOperation()
+        if (observedAccess.route == InferenceRoute.ANTHROPIC_API_KEY) {
+            clearChat()
+            return
+        }
         inputRevision++
         if (conversation.state.busy) {
             conversation.fail(null, cancelled = true)
