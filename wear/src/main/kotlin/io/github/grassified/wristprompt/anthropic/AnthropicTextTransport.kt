@@ -37,7 +37,8 @@ internal class AnthropicTextTransport private constructor(
             AnthropicTextTransport(keys, reply)
     }
 
-    internal class Operation(val owner: Job, val epoch: Any, val authorized: () -> Boolean = { true }) {
+    internal class Operation(val owner: Job, val epoch: Any, val authorized: () -> Boolean = { true },
+        val beforeDispatch: () -> Boolean = { true }) {
         val dispatched = AtomicBoolean()
 
         fun claim(slot: AtomicReference<Operation?>, currentEpoch: () -> Any): Boolean {
@@ -65,14 +66,15 @@ internal class AnthropicTextTransport private constructor(
         .readTimeout(25, TimeUnit.SECONDS).callTimeout(90, TimeUnit.SECONDS)
         .apply {
             if (fixture != null) addInterceptor {
-                if (!current(it.request().tag() as Operation)) throw IOException()
+                val op = it.request().tag() as Operation
+                if (!current(op) || !op.beforeDispatch()) throw IOException()
                 fixture(it.request(), it.call())
             }
         }
         .addNetworkInterceptor { chain ->
             val request = chain.request()
             val op = request.tag() as Operation
-            if (!current(op) || chain.call().isCanceled() || !op.dispatched.compareAndSet(false, true))
+            if (!current(op) || !op.beforeDispatch() || chain.call().isCanceled() || !op.dispatched.compareAndSet(false, true))
                 throw IOException()
             chain.proceed(request)
         }.build()
@@ -91,15 +93,20 @@ internal class AnthropicTextTransport private constructor(
         selected: NativeModel,
         messages: AnthropicRequest,
         authorized: () -> Boolean,
+        beforeDispatch: () -> Boolean = { true },
         previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
         if (!authorized()) return failed(CANCELLED)
         if (!selected.matches(workspace, lease)) return failed(CHECK_ACCESS)
         if (messages is AnthropicBlockRequest && !messages.scope.matches(lease, workspace)) return failed(CHECK_ACCESS)
+        val images = messages is AnthropicBlockRequest && messages.user.any { it is AnthropicUserBlock.Jpeg }
+        if (images && !selected.supportsImages) return failed(UNSUPPORTED)
         if (selected.id != messages.model.id) return failed(MODEL_MISMATCH)
         return try {
             coroutineScope {
-                val op = Operation(coroutineContext.job, lease.epoch, authorized)
+                val op = Operation(coroutineContext.job, lease.epoch, {
+                    authorized() && (!images || selected.supportsImages)
+                }, beforeDispatch)
                 // Claim the slot before the first suspension, including the vault read.
                 if (!op.claim(active) { keys.leaseEpoch.value }) return@coroutineScope failed(CHECK_KEY)
                 val retirement = launch {
@@ -114,7 +121,7 @@ internal class AnthropicTextTransport private constructor(
                         .header("anthropic-version", AnthropicMessages.VERSION)
                         .header(WORKSPACE, workspace).header("Accept", "text/event-stream")
                         .header("Accept-Encoding", "identity").header("Content-Type", "application/json")
-                        .post(MessagesBody(messages)).build()
+                        .post(withContext(Dispatchers.Default) { MessagesBody(messages) }).build()
                     val call = client.newCall(request)
                     val reader = async(Dispatchers.IO) {
                         if (!current(op)) throw CancellationException()

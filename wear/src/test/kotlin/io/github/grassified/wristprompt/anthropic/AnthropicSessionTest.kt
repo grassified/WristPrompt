@@ -4,6 +4,11 @@ import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.auth.*
 import io.github.grassified.wristprompt.bridge.BridgeProtocol
 import io.github.grassified.wristprompt.openai.*
+import io.github.grassified.wristprompt.images.*
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.util.Base64
+import javax.imageio.ImageIO
 import io.github.grassified.wristprompt.storage.*
 import io.github.grassified.wristprompt.ui.ComposerInteraction
 import io.github.grassified.wristprompt.ui.chatError
@@ -36,9 +41,16 @@ class AnthropicSessionTest {
         }
         override fun write(plaintext: ByteArray) { bytes = plaintext.copyOf() }
     })
+    @get:Rule val temp = TemporaryFolder()
+    private val library by lazy { ImageFileStore(temp.newFolder()) }
+    private var expected = emptyList<ImageContent>()
+    private var validate: (LibraryImage, ImageContent) -> Unit = { record, content ->
+        val bitmap = requireNotNull(ImageIO.read(content.image.inputStream()))
+        require(bitmap.width == record.width && bitmap.height == record.height)
+    }
     private val calls = AtomicInteger()
     private var status = 200
-    private var blockEof = false
+    @Volatile private var blockEof = false
     private var failConsumerRead = false
     private val blocked = CompletableDeferred<Unit>()
     private val cancelled = CompletableDeferred<Unit>()
@@ -52,14 +64,20 @@ class AnthropicSessionTest {
     private fun response(request: Request) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
         .message("sensitive detail").code(200).header(WORKSPACE, checkNotNull(request.header(WORKSPACE)))
 
+    private var evidence = ""","capabilities":{"image_input":{"supported":true}}"""
     private val route = AnthropicTextRoute.synthetic(keys, { req, _ ->
-        response(req).body("""{"data":[{"type":"model","id":"claude-a","display_name":"A"},
+        response(req).body("""{"data":[{"type":"model","id":"claude-a","display_name":"A"$evidence},
             {"type":"model","id":"claude-b","display_name":"B"}],"first_id":"claude-a","last_id":"claude-b","has_more":false}"""
             .toResponseBody()).build()
     }, { req, call ->
         calls.incrementAndGet()
         assertEquals(workspace, req.header(WORKSPACE))
-        assertEquals("""{"model":"claude-a","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"private"}]}""",
+        val images = expected.joinToString("") {
+            val encoded = Base64.getEncoder().encodeToString(it.image)
+            """{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"$encoded"}},"""
+        }
+        val content = """[$images{"type":"text","text":"private"}]"""
+        assertEquals("""{"model":"claude-a","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":$content}]}""",
             Buffer().also { req.body!!.writeTo(it) }.readUtf8())
         val source = object : ForwardingSource(Buffer().writeUtf8(wire)) {
             override fun read(sink: Buffer, byteCount: Long): Long {
@@ -69,14 +87,14 @@ class AnthropicSessionTest {
                 if (count < 0 && blockEof) {
                     blocked.complete(Unit)
                     val deadline = System.nanoTime() + 5_000_000_000L
-                    while (!call.isCanceled() && System.nanoTime() < deadline) Thread.sleep(2)
+                    while (blockEof && !call.isCanceled() && System.nanoTime() < deadline) Thread.sleep(2)
                     if (call.isCanceled()) cancelled.complete(Unit)
                 }
                 return count
             }
         }
         response(req).code(status).header("Content-Type", "text/event-stream").body(source.buffer().asResponseBody()).build()
-    })
+    }, validate = { record, bytes -> validate(record, bytes) })
     private val preferences = RoutePreferenceFixture()
     private val routes = ActiveRouteRepository(preferences, route) { CredentialMode.CHATGPT_PLAN }
     private lateinit var vm: InferenceViewModel
@@ -309,6 +327,239 @@ class AnthropicSessionTest {
         assertEquals(0, calls.get())
     }
 
+    private suspend fun photos(count: Int = 2): NativePhotos {
+        expected = List(count) { syntheticImage(0xff shl it) }
+        val records = library.importBatch(count) { expected[it] }.records
+        assertTrue(vm.applyPhotos(library, emptyList(), records))
+        return checkNotNull(vm.nativePhotos.value)
+    }
+
+    private fun approve(target: AnthropicTarget, selection: NativePhotos) {
+        assertTrue(vm.acceptNativeBilling(target, ANTHROPIC_BILLING_POLICY, vm.chat.value, selection))
+        assertEquals(0, calls.get())
+    }
+
+    @Test fun orderedSixJpegsNeedFreshReviewAndOneExplicitSend() = scenario {
+        val target = ready()
+        val selected = photos(6)
+        vm.send()
+        assertEquals(0, calls.get())
+        approve(target, selected)
+        vm.draft("edited")
+        assertNull(vm.approvedPhotos.value)
+        vm.draft("private")
+        approve(target, selected)
+        vm.send()
+        vm.send()
+        vm.chat.first { it.stage == ChatStage.COMPLETED }
+        assertEquals(1, calls.get())
+        assertNotNull(vm.nativeResult)
+        assertNull(vm.nativePhotos.value)
+        assertTrue(vm.imageSelection.selected.value.isEmpty())
+        assertNull(vm.currentHistorySession())
+        vm.newChat()
+        assertNull(vm.nativeResult)
+    }
+
+    @Test fun staleSelectionReviewRemovalAndSendNeverApplyAfterReselection() = scenario {
+        val target = ready()
+        val old = photos()
+        val draft = vm.chat.value
+        approve(target, old)
+        vm.removeDraftImage(old.ids.last())
+        assertNull(vm.approvedPhotos.value)
+        assertTrue(vm.applyPhotos(library, old.ids.take(1), old.records))
+        val replacement = vm.nativePhotos.value!!
+        vm.removeDraftImage(old.ids.first(), old)
+        assertSame(replacement, vm.nativePhotos.value)
+        assertFalse(vm.acceptNativeBilling(target, ANTHROPIC_BILLING_POLICY, draft, old))
+        approve(target, replacement)
+        vm.sendNative(target, draft, old) { fail() }
+        assertEquals(0, calls.get())
+        assertFalse(vm.chat.value.busy)
+    }
+
+    @Test fun deletedOrRevisedPhotosNeverBecomeTextOrReplacementRequests() = scenario {
+        val target = ready()
+        val content = syntheticImage(0x5500)
+        val first = content.record()
+        val source = ImageLimits.newId()
+        suspend fun update(record: LibraryImage) {
+            library.accept("phone", setOf("phone"), ImagePacket(source = source, image = record)) { content }
+        }
+        update(first)
+        for (record in listOf(first, first.copy(revision = 2))) {
+            assertTrue(vm.applyPhotos(library, vm.imageSelection.selected.value, listOf(record)))
+            approve(target, vm.nativePhotos.value!!)
+            update(if (record == first) first.copy(revision = 2) else LibraryImage(first.id, 3, deleted = true))
+            vm.send()
+            assertFalse(vm.chat.value.busy)
+            assertEquals("private", vm.chat.value.draft)
+            assertEquals(listOf(first.id), vm.imageSelection.selected.value)
+            assertEquals(0, calls.get())
+        }
+    }
+
+    @Test fun refreshInvalidatesImageEvidenceEvenIfTheModelAndLeaseAreIdentical() = scenario {
+        val target = ready()
+        approve(target, photos())
+        route.catalog.load(keys.credential()!!, workspace)
+        assertFalse(target.model.supportsImages)
+        vm.send()
+        assertEquals(0, calls.get())
+        vm.nativePhotos.value!!.ids.forEach { vm.removeDraftImage(it) }
+        expected = emptyList()
+        vm.send()
+        vm.chat.first { it.stage == ChatStage.COMPLETED }
+        assertEquals(1, calls.get())
+    }
+
+    @Test fun mismatchedJpegDigestDoesNotConsumeTheDraftOrStartTransport() = scenario {
+        val target = ready()
+        val selected = photos(1)
+        approve(target, selected)
+        validate = { _, copy -> copy.image.fill(0) }
+        vm.send()
+        val end = vm.chat.first { !it.busy }
+        assertEquals("private", end.draft)
+        assertEquals(selected.ids, vm.imageSelection.selected.value)
+        assertNull(vm.approvedPhotos.value)
+        assertNull(vm.nativeResult)
+        assertEquals(0, calls.get())
+    }
+
+    @Test fun selectionCannotChangeWhilePreparingAndStillSend() = scenario {
+        val target = ready()
+        val selected = photos()
+        approve(target, selected)
+        val resume = java.util.concurrent.CountDownLatch(1)
+        validate = { _, _ ->
+            blocked.complete(Unit)
+            check(resume.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        vm.send()
+        blocked.await()
+        vm.imageSelection.clear()
+        resume.countDown()
+        val rejected = vm.chat.first { !it.busy }
+        assertEquals("private", rejected.draft)
+        assertNull(vm.approvedPhotos.value)
+        assertEquals(0, calls.get())
+    }
+
+    @Test fun absentFalseOrMalformedImageEvidenceDoesNotDisableText() = scenario {
+        for (field in listOf("", ""","capabilities":{"image_input":{"supported":false}}""",
+            ""","capabilities":{"image_input":{"supported":"true"}}""")) {
+            evidence = field
+            picker.refresh(picker.state.value)
+            picker.state.first { it.rows != null && !it.loading }
+            vm.nativeTarget.first { it == null }
+            val target = ready()
+            assertFalse(target.model.supportsImages)
+            assertFalse(vm.canPickPhotos())
+            vm.send()
+            vm.chat.first { it.stage == ChatStage.COMPLETED }
+            assertNotNull(vm.nativeResult)
+            vm.newChat()
+        }
+        assertEquals(3, calls.get())
+    }
+
+    @Test fun syncAfterDispatchCannotRewriteThePrivateSnapshot() = scenario {
+        val target = ready()
+        val selection = photos(1)
+        approve(target, selection)
+        blockEof = true
+        vm.send()
+        blocked.await()
+        library.delete(selection.ids.single())
+        blockEof = false
+        vm.chat.first { it.stage == ChatStage.COMPLETED }
+        assertNotNull(vm.nativeResult)
+        assertEquals(1, calls.get())
+    }
+
+    @Test fun unsupportedTargetRejectsPickerAndImagesButNotTextEligibility() = scenario {
+        val target = select("claude-b")
+        assertFalse(target.model.supportsImages)
+        assertFalse(vm.canPickPhotos())
+        assertFalse(vm.applyPhotos(library, emptyList(), emptyList()))
+        assertTrue(vm.acceptNativeBilling(target, ANTHROPIC_BILLING_POLICY))
+        vm.draft("private")
+        assertTrue(vm.chat.value.canSend)
+    }
+
+    @Test fun aggregateRejectionPrecedesDecodeAndKeepsTheReviewedDraft() = scenario {
+        val target = ready()
+        val records = library.importBatch(4) {
+            ImageContent(ByteArray(ImageLimits.MAX_IMAGE_BYTES), byteArrayOf(1), 8, 8)
+        }.records
+        validate = { _, _ -> throw AssertionError("Decode before size check") }
+        assertTrue(vm.applyPhotos(library, emptyList(), records))
+        approve(target, vm.nativePhotos.value!!)
+        vm.send()
+        val rejected = vm.chat.first { !it.busy }
+        assertTrue("4 MiB" in rejected.nativeNotice.orEmpty())
+        assertEquals("private", rejected.draft)
+        assertEquals(4, vm.imageSelection.selected.value.size)
+        assertNull(vm.nativeResult)
+        assertEquals(0, calls.get())
+    }
+
+    @Test fun stopInterruptsOffMainPreparationBeforeDispatch() = scenario {
+        val target = ready()
+        approve(target, photos())
+        val main = Thread.currentThread()
+        validate = { _, _ ->
+            assertNotSame(main, Thread.currentThread())
+            blocked.complete(Unit)
+            try { Thread.sleep(5000) } catch (e: InterruptedException) {
+                cancelled.complete(Unit)
+                throw e
+            }
+        }
+        vm.send()
+        blocked.await()
+        vm.send()
+        assertFalse(session.changeRouteWhenIdle { fail() })
+        vm.stop()
+        cancelled.await()
+        assertEquals(ChatStage.CANCELLED, vm.chat.value.stage)
+        assertEquals("private", vm.chat.value.draft)
+        assertNull(vm.approvedPhotos.value)
+        assertNull(vm.nativeResult)
+        assertEquals(0, calls.get())
+    }
+
+    @Test fun revokedPhotoConsentCancelsBlockedStreamAndExcludesWholeExchange() = scenario {
+        val target = ready()
+        approve(target, photos())
+        blockEof = true
+        vm.send()
+        blocked.await()
+        assertFalse(vm.acceptNativeBilling(target, ANTHROPIC_BILLING_POLICY + 1))
+        cancelled.await()
+        assertNull(vm.nativeResult)
+        assertNull(vm.nativePhotos.value)
+        assertEquals(ChatMessageStatus.EXCLUDED, vm.chat.value.messages.single().status)
+        assertEquals(1, calls.get())
+    }
+
+    @Test fun validButUnencodableImageAnswerRemainsWholeForDisplayOnly() = scenario {
+        val target = ready()
+        approve(target, photos())
+        wire = wire.replace(block(1, " second"), block(1, " ") + block(2, "second"))
+        vm.send()
+        val display = vm.chat.first { !it.busy }
+        assertEquals(ChatStage.COMPLETED, display.stage)
+        assertEquals("first second", display.messages.last().text)
+        assertTrue("cannot be saved or continued" in chatError(display)!!.text)
+        assertNull(vm.nativeResult)
+        assertNull(vm.nativePhotos.value)
+        assertFalse(display.canSend)
+        assertEquals(1, calls.get())
+    }
+
     @Test fun rejectedBillingHasRedactedNativeGuidanceAndNoRetry() = scenario {
         ready()
         status = 402
@@ -346,6 +597,9 @@ class AnthropicSessionTest {
 
     @Test fun staleKeyboardAndSelectionCannotCrossProviderOrRouteRevision() = scenario {
         val target = ready()
+        val selected = photos()
+        val draft = vm.chat.value
+        approve(target, selected)
         val snapshot = picker.state.value
         val input = ComposerInteraction(vm)
         assertTrue(input.begin())
@@ -357,6 +611,11 @@ class AnthropicSessionTest {
         vm.routeSwitching.first { !it }
         picker.select(snapshot, "claude-a")
         input.result("late text")
+        assertNull(vm.nativePhotos.value)
+        assertNull(vm.approvedPhotos.value)
+        assertTrue(vm.imageSelection.selected.value.isEmpty())
+        vm.sendNative(target, draft, selected) { fail() }
+        assertEquals(0, calls.get())
         assertTrue(vm.chat.value.draft.isEmpty())
         assertFalse(vm.acceptNativeBilling(target, ANTHROPIC_BILLING_POLICY))
         assertNull(route.target.value)

@@ -40,6 +40,7 @@ import io.github.grassified.wristprompt.openai.*
 import io.github.grassified.wristprompt.openrouter.OPENROUTER_ACTIVATION_POLICY_VERSION
 import io.github.grassified.wristprompt.anthropic.AnthropicPicker
 import io.github.grassified.wristprompt.anthropic.AnthropicTarget
+import io.github.grassified.wristprompt.anthropic.supportsImages
 import io.github.grassified.wristprompt.anthropic.ANTHROPIC_BILLING_POLICY
 import io.github.grassified.wristprompt.anthropicModels
 import io.github.grassified.wristprompt.openrouter.OpenRouterCatalogViewModel
@@ -205,6 +206,9 @@ internal fun WearShellContent(
     }
     val connectionChanging = changing || selecting
     val baseUi = shellPresentation(accounts, key, state, bridge, connectionChanging, routeState)
+    val composerPhotos = photos.takeUnless {
+        anthropicRoute && native?.model?.supportsImages != true || catalogRoute && textRoute?.inferenceAccepted != true
+    }
     val ui = if (anthropicRoute && !selectorState.storageError && nativeKey?.configured != true) {
         val status = if (nativeKey?.storageError == true) "Recheck Anthropic secure storage." else "Set up an Anthropic key."
         baseUi.copy(status = status, recovery = ErrorPresentation(status, action = RecoveryAction.ACCOUNT))
@@ -272,8 +276,8 @@ internal fun WearShellContent(
                         }
                     surface == Surface.CHAT -> ChatScreen(proof, state, ui, navigation, supplementalGuidance, presentationMetrics)
                     surface == Surface.COMPOSER -> ComposerScreen(proof, state, ui, navigation,
-                        interruptedInput, inputUnavailable, write, photos.takeUnless { anthropicRoute || catalogRoute && textRoute?.inferenceAccepted != true })
-                    surface == Surface.IMAGES && photos != null && !anthropicRoute -> ImagesScreen(photos, proof, navigation)
+                        interruptedInput, inputUnavailable, write, composerPhotos)
+                    surface == Surface.IMAGES && composerPhotos != null -> ImagesScreen(composerPhotos, proof, navigation)
                     surface == Surface.PROMPTS && presets != null -> PromptsScreen(presets, proof, navigation)
                     surface == Surface.HISTORY -> HistoryScreen(proof, navigation)
                     nativePicker != null && (surface == Surface.ANTHROPIC_MODELS ||
@@ -290,7 +294,7 @@ internal fun WearShellContent(
                                 item { ShellText("Menu", heading = true) }
                                 action("New Chat", onClick = interaction::newChat)
                                 if (!anthropicRoute) action("Chats") { proof.refreshHistory(); navigation.open(Surface.HISTORY) }
-                                photos.takeUnless { anthropicRoute || catalogRoute && textRoute?.inferenceAccepted != true }?.let { library ->
+                                composerPhotos?.let { library ->
                                     action("Photos") { if (library.begin(proof)) navigation.open(Surface.IMAGES) }
                                 }
                                 action("Account & Connection") { navigation.open(Surface.CONNECTION) }
@@ -484,19 +488,34 @@ private fun PrimaryControl(
     val operationEpoch = proof.operationEpoch
     val reviewed = if (native != null && action == PrimaryAction.SEND) proof.chat.collectAsStateWithLifecycle().value else null
     val consent by proof.nativeConsent.collectAsStateWithLifecycle()
-    var disclosure by remember(surface, target, native) { mutableStateOf(false) }
-    val needsActivation = (native != null && consent !== native) ||
+    val photos = proof.nativePhotos.collectAsStateWithLifecycle().value
+    val approved = proof.approvedPhotos.collectAsStateWithLifecycle().value
+    val available = photos?.store?.images?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val validPhotos = photos == null || native?.model?.supportsImages == true && available.containsAll(photos.records)
+    var disclosure by remember(surface, target, native, reviewed, photos) { mutableStateOf(false) }
+    val needsActivation = (native != null && (consent !== native || approved !== photos)) ||
         (textRoute != null && target != null && !textRoute.canDispatch(target))
-    if (disclosure && action == PrimaryAction.SEND && native != null) {
+    if (disclosure && reviewed != null && native != null) {
+        val thumbnails = rememberReviewThumbnails(photos)
         AlertDialog(visible = true, onDismissRequest = { disclosure = false },
             title = { Text("Direct Anthropic API billing") }) {
             item { ShellText(native.model.id) }
             item { ShellText(native.workspace) }
-            item { ShellText("Each Send shares this message with Anthropic and may charge this workspace. Stop may not prevent charges. Single turn only, no saved chat.") }
-            item { Button(onClick = {
-                proof.acceptNativeBilling(native, ANTHROPIC_BILLING_POLICY)
+            item { ShellText("Send shares this message and any selected photos with Anthropic and may charge this workspace. Stop may not prevent charges. Single turn only, no saved chat.") }
+            if (photos != null) {
+                item { ShellText(if (photos.records.size == 1) "Review the selected photo."
+                    else "Review ${photos.records.size} photos in sending order.") }
+                if (thumbnails == null || !validPhotos) item { ShellText("Checking photos. If unavailable, cancel and select again.") }
+                else thumbnails.forEachIndexed { index, bitmap ->
+                    item { Image(bitmap, "Photo ${index + 1}", Modifier.fillMaxWidth().height(96.dp)) }
+                }
+            }
+            item { Button(enabled = validPhotos && thumbnails != null, onClick = {
+                proof.acceptNativeBilling(native, ANTHROPIC_BILLING_POLICY, reviewed, photos)
                 disclosure = false
-            }, modifier = Modifier.fillMaxWidth(), label = { Text("Agree for this session") }) }
+            }, modifier = Modifier.fillMaxWidth(), label = {
+                Text(if (photos == null) "Agree for this session" else "Agree to billing and photos")
+            }) }
             item { Button(onClick = { disclosure = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Cancel") }) }
         }
     }
@@ -540,12 +559,12 @@ private fun PrimaryControl(
             PrimaryAction.SEND -> {
                 {
                     if (needsActivation) disclosure = true
-                    else if (native != null && reviewed != null) proof.sendNative(native, reviewed) { navigation.open(Surface.CHAT) }
+                    else if (native != null && reviewed != null) proof.sendNative(native, reviewed, approved) { navigation.open(Surface.CHAT) }
                     else if (proof.operationEpoch == operationEpoch && proof.nativeTarget.value == null) interaction.send()
                 }
             }
             PrimaryAction.STOP -> interaction.stopAction()
-        }, enabled = canSend, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+        }, enabled = canSend && (action != PrimaryAction.SEND || validPhotos), modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
             if (action == PrimaryAction.STOP) stateDescription = state.operationDescription()
         },
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp), label = {

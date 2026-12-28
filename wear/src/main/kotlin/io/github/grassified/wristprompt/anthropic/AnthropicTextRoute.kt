@@ -1,6 +1,7 @@
 package io.github.grassified.wristprompt.anthropic
 
 import io.github.grassified.wristprompt.auth.*
+import io.github.grassified.wristprompt.images.*
 import io.github.grassified.wristprompt.bridge.SafeDiagnostics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,10 +26,15 @@ internal class AnthropicTarget(
     override fun toString() = SafeDiagnostics.REDACTED
 }
 
+private val validateJpeg: (LibraryImage, ImageContent) -> Unit = { record, content ->
+    AndroidImages.validate(record, content)
+}
+
 internal class AnthropicTextRoute private constructor(
     val keys: AnthropicKeyRepository,
     val catalog: AnthropicCatalog,
     val transport: AnthropicTextTransport,
+    val validate: (LibraryImage, ImageContent) -> Unit = validateJpeg,
 ) {
     companion object {
         private const val ENABLED = false
@@ -39,9 +45,12 @@ internal class AnthropicTextRoute private constructor(
                 AnthropicTextTransport.production(keys) ?: return null)
         }
 
-        fun synthetic(keys: AnthropicKeyRepository, models: (Request, Call) -> Response,
-            messages: (Request, Call) -> Response) = AnthropicTextRoute(keys,
-            AnthropicCatalog.synthetic(keys, models), AnthropicTextTransport.synthetic(keys, messages))
+        fun synthetic(keys: AnthropicKeyRepository,
+            models: (Request, Call) -> Response,
+            messages: (Request, Call) -> Response,
+            validate: (LibraryImage, ImageContent) -> Unit = validateJpeg,
+        ) = AnthropicTextRoute(keys,
+            AnthropicCatalog.synthetic(keys, models), AnthropicTextTransport.synthetic(keys, messages), validate)
     }
 
     private val mutableTarget = MutableStateFlow<AnthropicTarget?>(null)

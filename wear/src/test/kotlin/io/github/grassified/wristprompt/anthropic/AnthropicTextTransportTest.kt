@@ -67,7 +67,7 @@ class AnthropicTextTransportTest {
         rotate()
         lease = keys.credential()!!
         selected = AnthropicCatalog.synthetic(keys) { req, _ ->
-            reply(req, """{"data":[{"type":"model","id":"claude-test","display_name":"Test"}],
+            reply(req, """{"data":[{"type":"model","id":"claude-test","display_name":"Test","capabilities":{"image_input":{"supported":true}}}],
                 "has_more":false,"first_id":"claude-test","last_id":"claude-test"}""", type = "application/json")
         }.load(lease, workspace).single()
     }

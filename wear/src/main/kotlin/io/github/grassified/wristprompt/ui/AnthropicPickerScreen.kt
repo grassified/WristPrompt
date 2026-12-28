@@ -53,7 +53,7 @@ internal fun AnthropicPickerScreen(model: AnthropicPicker, back: () -> Unit) {
     ShellList(Modifier.fillMaxSize(), scroll) {
         action("Back", onClick = back)
         item { ShellText("Anthropic models", heading = true) }
-        paragraphs(if (model.forInference) "Direct API billing · Tap a model to use it for one-turn text."
+        paragraphs(if (model.forInference) "Direct API billing · Tap a model for a single turn."
             else "Direct API billing · Send unavailable")
         if (!model.enabled) {
             paragraphs("Discovery disabled.")
