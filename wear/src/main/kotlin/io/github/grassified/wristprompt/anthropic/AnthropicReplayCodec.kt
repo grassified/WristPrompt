@@ -1,6 +1,8 @@
 package io.github.grassified.wristprompt.anthropic
 
 import io.github.grassified.wristprompt.auth.InferenceRoute
+import io.github.grassified.wristprompt.images.ImageContent
+import io.github.grassified.wristprompt.images.LibraryImage
 import io.github.grassified.wristprompt.images.digest
 import io.github.grassified.wristprompt.protocol.CheckedJson
 import kotlinx.coroutines.CancellationException
@@ -14,7 +16,13 @@ internal class NativeExchange(
     val maxTokens: Int,
     val user: List<AnthropicUserBlock>,
     val assistant: List<AnthropicTextBlock>,
-)
+    private val snapshots: Map<Int, ImageContent>,
+) {
+    fun attachment(block: Int): ImageContent {
+        val file = snapshots.getValue(block)
+        return ImageContent(file.image.copyOf(), file.thumbnail.copyOf(), file.width, file.height)
+    }
+}
 
 /** One complete turn per record. No display text, credentials or materialized image data. */
 internal object AnthropicReplayCodec {
@@ -59,7 +67,11 @@ internal object AnthropicReplayCodec {
         return (digest(payload) + "\n").encodeToByteArray() + payload
     }
 
-    fun decode(expected: ReplayScope, bytes: ByteArray, attachments: AnthropicAttachments): NativeExchange = try {
+    fun decode(expected: ReplayScope, bytes: ByteArray, attachments: AnthropicAttachments): NativeExchange =
+        decode(expected, bytes) { _, _ -> attachments }
+
+    fun decode(expected: ReplayScope, bytes: ByteArray,
+        sourceFor: (Int, LibraryImage) -> AnthropicAttachments): NativeExchange = try {
         require(bytes.size in 66..MAX_BYTES)
         val snapshot = bytes.copyOf()
         val payload = snapshot.copyOfRange(65, snapshot.size)
@@ -72,11 +84,14 @@ internal object AnthropicReplayCodec {
         require(canonical(trusted).contentEquals(snapshot))
         checkOutput(record.assistantTextBlocks)
         AnthropicBlockRequest.checkUser(expected, record.user, record.maxTokens)
-        for (block in record.user) {
-            if (block is AnthropicUserBlock.Jpeg) attachments.read(expected, block.record)
+        val files = mutableMapOf<Int, ImageContent>()
+        record.user.forEachIndexed { index, block ->
+            if (block is AnthropicUserBlock.Jpeg) {
+                files[index] = sourceFor(index, block.record).snapshot(expected, block.record)
+            }
         }
         NativeExchange(expected, record.maxTokens, Collections.unmodifiableList(record.user),
-            Collections.unmodifiableList(record.assistantTextBlocks.map(::AnthropicTextBlock)))
+            Collections.unmodifiableList(record.assistantTextBlocks.map(::AnthropicTextBlock)), files)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

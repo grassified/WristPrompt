@@ -20,6 +20,13 @@ import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
+private const val MAX_DATABASE_BYTES = 32L * 1024 * 1024
+
+// SQLite overflow and free pages count against the next open, even when payloads fit.
+internal fun SQLiteDatabase.limitNativeSize() {
+    check(setMaximumSize(MAX_DATABASE_BYTES) == MAX_DATABASE_BYTES)
+}
+
 /** No dependency on legacy history, credentials, UI or transport. All operations see one SQLite snapshot. */
 internal class NativeConversationStore(context: Context) {
     private val directory = context.noBackupFilesDir
@@ -30,6 +37,8 @@ internal class NativeConversationStore(context: Context) {
         private const val CATALOG = "CREATE TABLE catalog(id INTEGER PRIMARY KEY CHECK(id=1),payload BLOB NOT NULL)"
         private const val EXCHANGES = "CREATE TABLE exchanges(slot INTEGER NOT NULL,position INTEGER NOT NULL," +
             "payload BLOB NOT NULL,PRIMARY KEY(slot,position)) WITHOUT ROWID"
+        private const val ATTACHMENTS = "CREATE TABLE attachments(slot INTEGER NOT NULL,position INTEGER NOT NULL," +
+            "block INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(slot,position,block)) WITHOUT ROWID"
         private val mutex = Mutex()
     }
 
@@ -52,9 +61,13 @@ internal class NativeConversationStore(context: Context) {
             previous.requireLive(scope, revision)
             read(slot, previous)
         }
-        val (next, record) = archive.append(scope, slot, previous, revision, initialTitle, candidate)
+        val (next, record, photos) = archive.append(scope, slot, previous, revision, initialTitle, candidate)
         val sealed = archive.seal(catalog.replace(slot, next))
         db.execSQL("INSERT INTO exchanges VALUES(?,?,?)", arrayOf(slot, next.hashes.lastIndex, record))
+        photos.forEach { (ref, payload) ->
+            checkActive()
+            db.execSQL("INSERT INTO attachments VALUES(?,?,?,?)", arrayOf(slot, ref.position, ref.block, payload))
+        }
         publish(sealed)
         next.summary()
     }
@@ -70,6 +83,7 @@ internal class NativeConversationStore(context: Context) {
         val slot = catalog.slot(scope)
         val entry = live(slot, scope, revision)
         val sealed = archive.seal(catalog.replace(slot, entry.tombstone()))
+        check(db.delete("attachments", "slot=?", arrayOf(slot.toString())) == entry.photos.size)
         check(db.delete("exchanges", "slot=?", arrayOf(slot.toString())) == entry.hashes.size)
         publish(sealed)
     }
@@ -83,25 +97,30 @@ internal class NativeConversationStore(context: Context) {
                         val path = File(directory, NAME)
                         val fresh = !path.exists()
                         if (fresh) require(checkNotNull(directory.list()).none { it.startsWith("$NAME-") })
-                        else require(path.length() in 1..32L * 1024 * 1024)
-                        val archive = NativeArchive(key(fresh))
+                        else require(path.length() in 1..MAX_DATABASE_BYTES)
+                        val context = currentCoroutineContext()
+                        val archive = NativeArchive(key(fresh), context::ensureActive)
                         val params = SQLiteDatabase.OpenParams.Builder()
                             .setOpenFlags(if (fresh) SQLiteDatabase.CREATE_IF_NECESSARY else SQLiteDatabase.OPEN_READWRITE)
                             .setErrorHandler(DatabaseErrorHandler { throw ConversationStorageException() })
                             .setJournalMode("DELETE").setSynchronousMode("FULL").build()
                         SQLiteDatabase.openDatabase(path, params).use { db ->
+                            db.limitNativeSize()
                             if (fresh) db.transaction {
                                 db.execSQL(CATALOG)
                                 db.execSQL(EXCHANGES)
-                                db.execSQL("INSERT INTO catalog VALUES(1,?)", arrayOf(archive.seal(NativeCatalog(emptyList(), 1))))
-                                db.version = 1
+                                db.execSQL(ATTACHMENTS)
+                                db.execSQL("INSERT INTO catalog VALUES(1,?)", arrayOf(archive.seal(NativeCatalog(emptyList(), 2))))
+                                db.version = 2
                             }
-                            val context = currentCoroutineContext()
                             db.transaction {
                                 context.ensureActive()
-                                require(db.version == 1)
-                                checkSchema(db)
-                                val result = Transaction(db, archive).block()
+                                val version = db.version
+                                require(version in 1..2)
+                                checkSchema(db, version)
+                                val transaction = Transaction(db, archive, version, context::ensureActive)
+                                if (version == 1) transaction.migrate()
+                                val result = transaction.block()
                                 context.ensureActive()
                                 result
                             }
@@ -138,23 +157,27 @@ internal class NativeConversationStore(context: Context) {
         } finally { endTransaction() }
     }
 
-    private fun checkSchema(db: SQLiteDatabase) {
-        db.rawQuery("SELECT sql IN (?,?) FROM sqlite_master WHERE name!='android_metadata' LIMIT 3",
-            arrayOf(CATALOG, EXCHANGES)).use { rows ->
-            require(rows.count == 2)
+    private fun checkSchema(db: SQLiteDatabase, version: Int) {
+        val tables = if (version == 1) arrayOf(CATALOG, EXCHANGES) else arrayOf(CATALOG, EXCHANGES, ATTACHMENTS)
+        val placeholders = tables.joinToString(",") { "?" }
+        db.rawQuery("SELECT sql IN ($placeholders) FROM sqlite_master " +
+            "WHERE NOT (name='android_metadata' AND type='table') LIMIT 4", tables).use { rows ->
+            require(rows.count == tables.size)
             while (rows.moveToNext()) require(rows.getInt(0) == 1)
         }
     }
 
-    private class Transaction(val db: SQLiteDatabase, val archive: NativeArchive) {
+    private class Transaction(val db: SQLiteDatabase, val archive: NativeArchive, version: Int,
+        val checkActive: () -> Unit) {
         // Bound projections before CursorWindow allocation, including corrupt values of the wrong SQLite type.
         private fun bounded(limit: Int) =
             "CASE WHEN typeof(payload)='blob' AND length(payload) BETWEEN 30 AND $limit THEN payload END"
 
-        val catalog = db.rawQuery("SELECT id=1,${bounded(NativeArchive.MAX_CATALOG)} FROM catalog LIMIT 2", null).use {
+        var catalog = db.rawQuery("SELECT id=1,${bounded(NativeArchive.MAX_CATALOG)} FROM catalog LIMIT 2", null).use {
             require(it.count == 1 && it.moveToFirst() && it.getInt(0) == 1 && !it.isNull(1))
-            archive.open(it.getBlob(1))
+            archive.open(it.getBlob(1), version)
         }
+            private set
 
         init {
             // A single bounded scan also rejects missing tails, orphan rows and partial catalog rollbacks.
@@ -165,6 +188,7 @@ internal class NativeConversationStore(context: Context) {
                 catalog.entries.forEachIndexed { slot, entry ->
                     var bytes = 0
                     entry.hashes.forEachIndexed { position, hash ->
+                        checkActive()
                         require(rows.moveToNext() && !rows.isNull(0) && !rows.isNull(1) && !rows.isNull(2))
                         require(rows.getLong(0) == slot.toLong() && rows.getLong(1) == position.toLong())
                         val record = rows.getBlob(2)
@@ -175,13 +199,54 @@ internal class NativeConversationStore(context: Context) {
                 }
                 require(!rows.moveToNext())
             }
+            if (version == 2) verifyAttachments()
+        }
+
+        fun migrate() {
+            require(catalog.version == 1)
+            // Refuse to bless malformed or non-text v1 history. Keep every original ciphertext and slot.
+            catalog.entries.forEachIndexed { slot, entry -> if (!entry.deleted) read(slot, entry) }
+            catalog = NativeCatalog(catalog.entries, 2)
+            db.execSQL(ATTACHMENTS)
+            publish(archive.seal(catalog))
+            db.version = 2
+        }
+
+        private fun verifyAttachments() {
+            val expected = catalog.entries.sumOf { it.photos.size }
+            db.rawQuery("SELECT CASE WHEN typeof(slot)='integer' THEN slot END," +
+                "CASE WHEN typeof(position)='integer' THEN position END," +
+                "CASE WHEN typeof(block)='integer' THEN block END,${bounded(NativePhotoRef.MAX_BYTES)} " +
+                "FROM attachments ORDER BY slot,position,block LIMIT ${expected + 1}", null).use { rows ->
+                catalog.entries.forEachIndexed { slot, entry ->
+                    entry.photos.forEach { ref ->
+                        checkActive()
+                        require(rows.moveToNext() && (0..3).none(rows::isNull))
+                        require(rows.getLong(0) == slot.toLong() && rows.getLong(1) == ref.position.toLong() &&
+                            rows.getLong(2) == ref.block.toLong())
+                        ref.checkRecord(rows.getBlob(3))
+                    }
+                }
+                require(!rows.moveToNext())
+            }
+        }
+
+        private fun photo(slot: Int, ref: NativePhotoRef): ByteArray = db.rawQuery(
+            "SELECT ${bounded(ref.bytes)} FROM attachments WHERE slot=? AND position=? AND block=? LIMIT 1",
+            arrayOf(slot.toString(), ref.position.toString(), ref.block.toString())).use { rows ->
+            require(rows.moveToFirst() && !rows.isNull(0))
+            rows.getBlob(0)
         }
 
         fun read(slot: Int, entry: NativeEntry): List<NativeExchange> = db.rawQuery(
             "SELECT ${bounded(NativeArchive.MAX_EXCHANGE)} FROM exchanges WHERE slot=? ORDER BY position LIMIT 17",
             arrayOf(slot.toString())).use { rows ->
             buildList {
-                while (rows.moveToNext()) add(archive.restore(entry.scope, slot, size, rows.getBlob(0)))
+                while (rows.moveToNext()) {
+                    val position = size
+                    val photos = entry.photos.filter { it.position == position }
+                    add(archive.restore(entry.scope, slot, position, rows.getBlob(0), photos) { photo(slot, it) })
+                }
                 require(size == entry.hashes.size)
             }
         }
