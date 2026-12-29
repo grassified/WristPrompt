@@ -97,9 +97,10 @@ class InferenceSession(
         onProgress: suspend (StreamResult) -> Unit): StreamResult =
         generate(catalog, selected, input, InferenceConfiguration(), {}, onProgress, image = true)
 
-    internal suspend fun anthropicText(
+    internal suspend fun anthropicTurn(
         routes: ActiveRouteRepository, target: AnthropicTarget, prompt: String,
-        authorized: () -> Boolean, preview: (String) -> Unit, accept: (AnthropicResult) -> Unit,
+        photos: NativePhotos?, dispatch: NativeDispatch, authorized: () -> Boolean, prepared: () -> Unit,
+        preview: (String) -> Unit, accept: (AnthropicResult, AnthropicTurn.Replay?) -> Unit,
     ) = coroutineScope {
         val owner = currentCoroutineContext().job
         val route = routes.anthropic ?: throw CancellationException()
@@ -110,8 +111,12 @@ class InferenceSession(
             generation.withLock {
                 if (!current()) throw CancellationException()
                 val lease = route.keys.credential()?.takeIf(target::matches) ?: throw CancellationException()
-                val request = AnthropicMessages(AnthropicModel(target.model.id), prompt, maxTokens = 1024)
-                val result = route.transport.streamOwned(lease, target.workspace, target.model, request, ::current) { delta ->
+                val turn = AnthropicTurn.prepare(target, lease, prompt, photos, ::current, route.validate)
+                if (!current()) throw CancellationException()
+                require(photos?.available() != false)
+                prepared()
+                val result = route.transport.streamOwned(lease, target.workspace, target.model, turn.request,
+                    ::current, dispatch, photos) { delta ->
                     withContext(Dispatchers.Main.immediate) {
                         routes.withSelection(target.route) {
                             route.keys.publishIfActive(lease) {
@@ -121,12 +126,14 @@ class InferenceSession(
                         }
                     }
                 }
+                if (!current()) throw CancellationException()
+                val replay = AnthropicTurn.Replay.verify(turn, result, ::current)
                 // Serialize the actual UI commit with retirement, not just the HTTP return.
                 routes.withSelection(target.route) {
                     route.keys.withCurrent(lease) {
                         withContext(Dispatchers.Main.immediate) {
                             if (!current()) throw CancellationException()
-                            accept(result)
+                            accept(result, replay)
                         }
                     } ?: throw CancellationException()
                 }

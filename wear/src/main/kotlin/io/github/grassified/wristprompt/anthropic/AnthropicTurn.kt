@@ -1,0 +1,87 @@
+package io.github.grassified.wristprompt.anthropic
+
+import io.github.grassified.wristprompt.auth.AnthropicKeyLease
+import io.github.grassified.wristprompt.images.*
+import kotlinx.coroutines.*
+import java.util.Collections
+
+/** The picker captures metadata. Neither review nor Send can resolve a replacement by ID. */
+internal class NativePhotos(val store: ImageFileStore, records: List<LibraryImage>) {
+    val records: List<LibraryImage> = Collections.unmodifiableList(records.toList())
+    val ids: List<String> = Collections.unmodifiableList(this.records.map { it.id })
+
+    init {
+        require(ids.size in 1..ImageLimits.MAX_BATCH && ids.distinct().size == ids.size)
+    }
+
+    fun available() = records.all { it in store.images.value }
+
+    suspend fun snapshot(scope: ReplayScope, current: () -> Boolean): List<NativeAttachment> {
+        require(store.load().records.containsAll(records))
+        return records.map { record ->
+            currentCoroutineContext().ensureActive()
+            if (!current()) throw CancellationException()
+            require(available())
+            // content() returns fresh arrays under the library lock. No library references escape.
+            val content = store.content(record.id)
+            require(available())
+            ImageWire.validateContent(record, content)
+            NativeAttachment(scope, record, content)
+        }
+    }
+}
+
+internal class AnthropicTurn private constructor(
+    val request: AnthropicBlockRequest,
+    private val files: List<NativeAttachment>,
+) {
+    companion object {
+        private const val OUTPUT_TOKENS = 1024
+
+        suspend fun prepare(target: AnthropicTarget, lease: AnthropicKeyLease, prompt: String,
+            photos: NativePhotos?, current: () -> Boolean,
+            validate: (LibraryImage, ImageContent) -> Unit): AnthropicTurn = withContext(Dispatchers.IO) {
+            require(target.matches(lease) && (photos == null || target.model.supportsImages))
+            val scope = ReplayScope(lease.owner, lease.generation, target.workspace, target.model.id, ImageLimits.newId())
+            val blocks = photos?.records.orEmpty().map { AnthropicUserBlock.Jpeg(it) } + AnthropicUserBlock.Text(prompt)
+            AnthropicBlockRequest.checkUser(scope, blocks, OUTPUT_TOKENS)
+            val files = photos?.snapshot(scope, current).orEmpty()
+            val attachments = AnthropicAttachments({ record, content ->
+                if (!current()) throw CancellationException()
+                validate(record, content)
+                if (!current()) throw CancellationException()
+            }) { _, id -> files.single { it.record.id == id } }
+            runInterruptible {
+                AnthropicTurn(AnthropicBlockRequest(scope, blocks, OUTPUT_TOKENS, attachments), files)
+            }
+        }
+    }
+
+    /** Keep only canonical bytes and the same private snapshots that produced the wire body. */
+    class Replay private constructor(
+        val result: AnthropicResult.Completed,
+        private val bytes: ByteArray,
+        private val files: List<NativeAttachment>,
+    ) {
+        companion object {
+            suspend fun verify(turn: AnthropicTurn, result: AnthropicResult, current: () -> Boolean): Replay? {
+                if (result !is AnthropicResult.Completed) return null
+                return runInterruptible(Dispatchers.Default) {
+                    try {
+                        val bytes = AnthropicReplayCodec.encode(turn.request, result)
+                        // Already decoded on Android. A4a rechecks metadata and both digests on private copies.
+                        val attachments = AnthropicAttachments({ _, _ ->
+                            if (!current()) throw CancellationException()
+                        }) { _, id -> turn.files.single { it.record.id == id } }
+                        AnthropicReplayCodec.decode(turn.request.scope, bytes, attachments)
+                        Replay(result, bytes, turn.files)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        }
+    }
+}

@@ -3,6 +3,8 @@ package io.github.grassified.wristprompt.openai
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.grassified.wristprompt.anthropic.*
+import io.github.grassified.wristprompt.images.ImageFileStore
+import io.github.grassified.wristprompt.images.LibraryImage
 import io.github.grassified.wristprompt.auth.ActiveRouteRepository
 import io.github.grassified.wristprompt.auth.CredentialMode
 import io.github.grassified.wristprompt.auth.InferenceRoute
@@ -112,8 +114,13 @@ class InferenceViewModel internal constructor(
     internal val nativeTarget = mutableNative.asStateFlow()
     private val consent = MutableStateFlow<AnthropicTarget?>(null)
     internal val nativeConsent = consent.asStateFlow()
-    internal var nativeResult: AnthropicResult.Completed? = null
-        private set
+    private val mutablePhotos = MutableStateFlow<NativePhotos?>(null)
+    internal val nativePhotos = mutablePhotos.asStateFlow()
+    private val reviewedPhotos = MutableStateFlow<NativePhotos?>(null)
+    internal val approvedPhotos = reviewedPhotos.asStateFlow()
+    private var nativeDispatch: NativeDispatch? = null
+    private var nativeReplay: AnthropicTurn.Replay? = null
+    internal val nativeResult get() = nativeReplay?.result
     internal val operationEpoch get() = epoch
 
     private val openRouterAccess = openRouterTextRoute?.keyState?.map { key ->
@@ -392,6 +399,10 @@ class InferenceViewModel internal constructor(
 
     fun stop() {
         if (completionOwner == epoch) return
+        nativeDispatch?.takeIf { chat.value.busy }?.let {
+            it.stop()
+            if (it.handedOff && !conversation.state.busy) conversation.beginNative()
+        }
         val wasChatBusy = conversation.state.busy
         val wasPreparing = !wasChatBusy && chat.value.busy
         if (!wasChatBusy && !wasPreparing && !state.value.busy) return
@@ -399,6 +410,7 @@ class InferenceViewModel internal constructor(
         if (wasChatBusy && observedAccess.route == InferenceRoute.ANTHROPIC_API_KEY) {
             val target = nativeTarget.value
             if (target != null && nativeCurrent(target)) {
+                releaseNativePhotos()
                 conversation.incompleteNative(AnthropicProblem.CANCELLED.guidance(), cancelled = true)
                 publishChat()
             } else clearChat()
@@ -406,7 +418,10 @@ class InferenceViewModel internal constructor(
         }
         if (wasChatBusy) { conversation.fail(null, cancelled = true); publishChat() }
         if (wasChatBusy && accounts.value.route != InferenceRoute.OPENROUTER_API_KEY) persistTerminal()
-        if (wasPreparing) mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED, openRouter = chat.value.openRouter)
+        if (wasPreparing) {
+            reviewedPhotos.value = null
+            mutableChat.value = conversation.state.copy(stage = ChatStage.CANCELLED, openRouter = chat.value.openRouter)
+        }
         if (state.value.busy) mutableState.value = state.value.copy(stage = ProofStage.CANCELLED)
     }
     // Input results are accepted only for the context that launched the platform composer.
@@ -418,6 +433,7 @@ class InferenceViewModel internal constructor(
     fun draft(text: String, token: Long = inputRevision) {
         if (inputToken() != token) return
         if (contextModel == null) contextModel = state.value.selectedSlug
+        if (text != conversation.state.draft) reviewedPhotos.value = null
         conversation.draft(text); publishChat()
     }
     // Presets only change ordinary draft text. They never dispatch or alter replay/model/route.
@@ -452,17 +468,49 @@ class InferenceViewModel internal constructor(
         return route.storageError && route.selection == RouteSelection(observedAccess.route ?: return false, observedAccess.modeRevision) &&
             access.copy(usable = observedAccess.usable, problem = observedAccess.problem) == observedAccess
     }
+    internal fun canPickPhotos() = accounts.value.route != InferenceRoute.ANTHROPIC_API_KEY ||
+        nativeTarget.value?.let { nativeCurrent(it) && it.model.supportsImages } == true
+
+    internal fun applyPhotos(store: ImageFileStore, original: List<String>, records: List<LibraryImage>): Boolean {
+        if (!canPickPhotos() || inputToken() == null || !store.images.value.containsAll(records)) return false
+        val ids = records.map { it.id }
+        if (!imageSelection.replace(original, ids, store.images.value.map { it.id }.toSet())) return false
+        if (accounts.value.route == InferenceRoute.ANTHROPIC_API_KEY) {
+            setNativePhotos(store, records)
+            inputRevision++
+        }
+        return true
+    }
+
+    private fun setNativePhotos(store: ImageFileStore, records: List<LibraryImage>) {
+        reviewedPhotos.value = null
+        mutablePhotos.value = if (records.isEmpty()) null else NativePhotos(store, records)
+        publishChat()
+    }
+
+    private fun releaseNativePhotos() {
+        reviewedPhotos.value = null
+        mutablePhotos.value = null
+        imageSelection.clear()
+    }
+
     /** Review actions never touch files, completed chat, model, billing or inference. */
-    fun removeDraftImage(id: String) {
+    fun removeDraftImage(id: String) = removeDraftImage(id, nativePhotos.value)
+
+    internal fun removeDraftImage(id: String, rendered: NativePhotos?) {
+        if (rendered !== nativePhotos.value) return
         if (inputToken() == null) return
         val previous = imageSelection.selected.value
         if (id !in previous) return
-        if (imageSelection.replace(previous, previous - id, previous.toSet())) inputRevision++
+        if (imageSelection.replace(previous, previous - id, previous.toSet())) {
+            inputRevision++
+            nativePhotos.value?.let { setNativePhotos(it.store, it.records.filterNot { record -> record.id == id }) }
+        }
     }
     fun discardDraft() {
         if (inputToken() == null) return
         conversation.draft("")
-        imageSelection.clear()
+        releaseNativePhotos()
         inputRevision++
         publishChat()
     }
@@ -629,7 +677,7 @@ class InferenceViewModel internal constructor(
     }
     fun send(onStarted: () -> Unit = {}) {
         when (accounts.value.route) {
-            InferenceRoute.ANTHROPIC_API_KEY -> nativeTarget.value?.let { sendNative(it, chat.value, onStarted) }
+            InferenceRoute.ANTHROPIC_API_KEY -> nativeTarget.value?.let { sendNative(it, chat.value, approvedPhotos.value, onStarted) }
             InferenceRoute.OPENROUTER_API_KEY -> sendOpenRouter(onStarted)
             else -> send(false, onStarted)
         }
@@ -642,54 +690,97 @@ class InferenceViewModel internal constructor(
             anthropicRoute?.current(target, routes?.state?.value?.availableSelection) == true
     }
 
-    internal fun acceptNativeBilling(target: AnthropicTarget, policy: Int): Boolean {
+    internal fun acceptNativeBilling(target: AnthropicTarget, policy: Int,
+        reviewed: ChatState = chat.value, photos: NativePhotos? = null): Boolean {
         if (cleared || routeSwitching.value || !nativeCurrent(target)) return false
         if (policy != ANTHROPIC_BILLING_POLICY) {
             consent.value = null
+            reviewedPhotos.value = null
             if (chat.value.busy) stop()
             return false
         }
+        if (reviewed !== chat.value || reviewed.busy || photos !== nativePhotos.value ||
+            photos?.ids.orEmpty() != imageSelection.selected.value ||
+            photos != null && (!target.model.supportsImages || !photos.available() || !reviewed.canSend)) return false
+        reviewedPhotos.value = photos
         consent.value = target
         return true
     }
 
-    internal fun sendNative(target: AnthropicTarget, reviewed: ChatState, onStarted: () -> Unit) {
+    internal fun sendNative(target: AnthropicTarget, reviewed: ChatState,
+        photos: NativePhotos? = null, onStarted: () -> Unit) {
         val repository = routes ?: return
         if (cleared || routeSwitching.value || operation?.isActive == true || state.value.busy ||
             !nativeCurrent(target) || consent.value !== target || accounts.value != observedAccess ||
             reviewed !== chat.value || !reviewed.canSend || reviewed.messages.isNotEmpty() ||
             writer != null || historyScope != null || prepared != null || conversation.configuration != InferenceConfiguration()
         ) return
-        if (imageSelection.selected.value.isNotEmpty()) {
-            mutableChat.value = reviewed.copy(nativeNotice = "Remove photos before sending text to Anthropic.")
+        val ids = imageSelection.selected.value
+        if (photos !== approvedPhotos.value) return
+        if (photos !== nativePhotos.value || photos?.ids.orEmpty() != ids ||
+            photos != null && (!target.model.supportsImages || !photos.available())) {
+            mutableChat.value = reviewed.copy(nativeNotice = "Review the current photos again. Remove photos to send text only.")
             return
         }
         val run = ++epoch
-        fun current() = epoch == run && consent.value === target && nativeCurrent(target)
-        conversation.beginNative()
+        fun current() = epoch == run && consent.value === target && nativeCurrent(target) &&
+            photos === approvedPhotos.value && ids === imageSelection.selected.value &&
+            ids == photos?.ids.orEmpty() && (photos == null || target.model.supportsImages)
         inputRevision++
-        publishChat()
+        val dispatch = NativeDispatch()
+        nativeDispatch = dispatch
+        fun beginIfSent(): Boolean {
+            if (!dispatch.handedOff) return false
+            if (!conversation.state.busy) conversation.beginNative()
+            return true
+        }
+        mutableChat.value = reviewed.copy(stage = ChatStage.STARTING, nativeNotice = null)
         launchOperation {
             try {
-                onStarted()
-                session.anthropicText(repository, target, reviewed.draft, ::current, preview = { delta ->
+                session.anthropicTurn(repository, target, reviewed.draft, photos, dispatch, ::current,
+                    prepared = onStarted, preview = { delta ->
+                    check(beginIfSent())
                     conversation.progress(conversation.state.partial + delta)
                     publishChat()
-                }) { result ->
+                }) { result, replay ->
+                    nativeDispatch = null
+                    if (!beginIfSent()) {
+                        reviewedPhotos.value = null
+                        val problem = (result as AnthropicResult.Incomplete).problem
+                        val hint = if (problem == AnthropicProblem.CHECK_REQUEST) "Review the draft and photos again."
+                            else problem.guidance()
+                        mutableChat.value = conversation.state.copy(nativeNotice = "Not sent. $hint")
+                        return@anthropicTurn
+                    }
+                    releaseNativePhotos()
                     when (result) {
                         is AnthropicResult.Completed -> {
-                            conversation.finishNative(result)
-                            nativeResult = result
+                            conversation.finishNative(result, replay != null)
+                            nativeReplay = replay
                         }
-                        is AnthropicResult.Incomplete -> conversation.incompleteNative(result.problem.guidance(),
-                            result.partialText, result.problem == AnthropicProblem.CANCELLED)
+                        is AnthropicResult.Incomplete -> {
+                            val notice = when (result.problem) {
+                                AnthropicProblem.CHECK_CONNECTION, AnthropicProblem.INTERRUPTED ->
+                                    "Reply interrupted. Charges may still apply. Check the watch connection."
+                                else -> result.problem.guidance()
+                            }
+                            conversation.incompleteNative(notice, result.partialText, result.problem == AnthropicProblem.CANCELLED)
+                        }
                     }
                     publishChat()
                 }
             } catch (failure: Exception) {
-                if (run == epoch && conversation.state.busy) {
-                    if (!current()) clearChat()
-                    else {
+                if (run == epoch && chat.value.busy) {
+                    if (!nativeCurrent(target)) clearChat()
+                    else if (!beginIfSent()) {
+                        reviewedPhotos.value = null
+                        mutableChat.value = conversation.state.copy(nativeNotice = when {
+                            failure is SecureStorageException -> AnthropicProblem.CHECK_STORAGE.guidance()
+                            failure is CancellationException -> "Preparation stopped. Review before sending."
+                            else -> "Not sent. Check the draft and photos. The full request must fit 4 MiB."
+                        })
+                    } else {
+                        releaseNativePhotos()
                         val problem = when (failure) {
                             is CancellationException -> AnthropicProblem.CANCELLED
                             is SecureStorageException -> AnthropicProblem.CHECK_STORAGE
@@ -701,6 +792,8 @@ class InferenceViewModel internal constructor(
                     }
                 }
                 if (failure is CancellationException) throw failure
+            } finally {
+                if (nativeDispatch === dispatch) nativeDispatch = null
             }
         }
     }
@@ -1062,9 +1155,9 @@ class InferenceViewModel internal constructor(
         mutableChat.value = conversation.state.copy(openRouter = observedAccess.route == InferenceRoute.OPENROUTER_API_KEY)
     }
     private fun clearChat() {
-        nativeResult = null
+        nativeReplay = null
         mutableSentImageScope.value++
-        imageSelection.clear()
+        releaseNativePhotos()
         inputRevision++; contextModel = null; writer = null; conversation.reset()
         mutableState.value = state.value.copy(configuration = conversation.configuration, thinkingNotice = null, thinkingSaving = false)
         publishChat()
@@ -1107,6 +1200,8 @@ class InferenceViewModel internal constructor(
         job.start()
     }
     private fun cancelOperation() {
+        nativeDispatch?.stop()
+        nativeDispatch = null
         epoch++
         inFlightOpenRouter = null
         operation?.cancel()

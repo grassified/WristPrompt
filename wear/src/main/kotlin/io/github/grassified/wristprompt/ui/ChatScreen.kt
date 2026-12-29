@@ -161,6 +161,7 @@ internal fun ComposerScreen(
 ) {
     val chat by proof.chat.collectAsStateWithLifecycle()
     val selectedPhotos by proof.imageSelection.selected.collectAsStateWithLifecycle()
+    val nativePhotos = proof.nativePhotos.collectAsStateWithLifecycle().value
     val availablePhotos = photos?.store?.images?.collectAsStateWithLifecycle()?.value.orEmpty()
     val listFocus = remember { FocusRequester() }
     ShellList(Modifier.fillMaxSize(), rememberShellScroll(navigation, Surface.COMPOSER),
@@ -184,15 +185,15 @@ internal fun ComposerScreen(
         }
         if (selectedPhotos.isNotEmpty() && chat.draft.isBlank())
             item { ShellText("Text required. Add a question before Send; your photos stay selected.") }
-        photos?.let { library ->
+        (photos?.store ?: nativePhotos?.store)?.let { store ->
             selectedPhotos.forEachIndexed { index, id ->
                 item(key = "draft-photo-$id") {
-                    val image = availablePhotos.firstOrNull { it.id == id }
+                    val image = availablePhotos.firstOrNull { it.id == id && (nativePhotos == null || it in nativePhotos.records) }
                     if (image == null) ShellText("Photo ${index + 1} unavailable. Remove it or restore it before Send.")
-                    else io.github.grassified.wristprompt.images.LibraryThumbnail(library.store, image,
+                    else io.github.grassified.wristprompt.images.LibraryThumbnail(store, image,
                         Modifier.fillMaxWidth().height(80.dp))
                 }
-                action("Remove photo ${index + 1}", !chat.busy && !state.busy) { proof.removeDraftImage(id) }
+                action("Remove photo ${index + 1}", !chat.busy && !state.busy) { proof.removeDraftImage(id, nativePhotos) }
             }
         }
         action("Prompts", !chat.busy && !state.busy) { navigation.open(Surface.PROMPTS) }
@@ -234,6 +235,6 @@ internal fun ComposerScreen(
         }
         action("Back to chat") { navigation.open(Surface.CHAT) }
         item { ShellText("Unsent drafts are discarded when the app process ends.") }
-        action(if (ui.billing == "Anthropic API key") "Discard draft" else "Discard draft and photos") { proof.discardDraft(); navigation.open(Surface.CHAT) }
+        action("Discard draft and photos") { proof.discardDraft(); navigation.open(Surface.CHAT) }
     }
 }

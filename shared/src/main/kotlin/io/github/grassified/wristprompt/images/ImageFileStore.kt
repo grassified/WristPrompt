@@ -84,9 +84,21 @@ class ImageFileStore(private val directory: File) {
 
     suspend fun content(id: String): ImageContent = locked {
         val record = loadInternal().records.singleOrNull { it.id == id && !it.deleted } ?: fail()
+        verifiedContent(record)
+    }
+
+    /** Serialize the final local decision with sync. The callback must never perform IO. */
+    suspend fun claimIfVerified(records: List<LibraryImage>, claim: () -> Boolean): Boolean = locked {
+        val catalog = loadInternal()
+        if (records.any { it.deleted || it !in catalog.records }) return@locked false
+        records.forEach { verifiedContent(it) }
+        claim()
+    }
+
+    private fun verifiedContent(record: LibraryImage): ImageContent {
         val content = ImageContent(read(file(record, false), ImageLimits.MAX_IMAGE_BYTES), read(file(record, true), ImageLimits.MAX_THUMB_BYTES), record.width, record.height)
         ImageWire.validateContent(record, content)
-        content
+        return content
     }
     suspend fun thumbnail(id: String): ByteArray = locked {
         val record = loadInternal().records.singleOrNull { it.id == id && !it.deleted } ?: fail()

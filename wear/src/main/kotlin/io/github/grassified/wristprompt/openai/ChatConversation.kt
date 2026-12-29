@@ -92,11 +92,12 @@ class ChatConversation {
             stage = ChatStage.STARTING)
     }
 
-    internal fun finishNative(result: AnthropicResult.Completed) {
+    internal fun finishNative(result: AnthropicResult.Completed, replayable: Boolean) {
         check(state.busy && pendingUserId != null && pending == null)
         pendingUserId = null
         state = ChatState(messages = listOf(state.messages.single().copy(status = ChatMessageStatus.COMPLETED),
             ChatMessage(++nextId, ChatRole.ASSISTANT, result.text)), stage = ChatStage.COMPLETED,
+            nativeNotice = if (replayable) null else "Display only. This turn cannot be saved or continued. Start a new chat.",
             readOnlyReason = "Single turn · Start a new chat to ask again.")
     }
 

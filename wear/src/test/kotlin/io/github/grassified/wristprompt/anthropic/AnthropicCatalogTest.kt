@@ -64,6 +64,34 @@ class AnthropicCatalogTest {
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
             .apply { ids.forEach { addHeader(header, it) } }.body(body.toResponseBody()).build()
 
+    @Test fun onlyLiteralTrueForThisDiscoveryLeaseAndVersionEnablesImages() = runBlocking {
+        val lease = keys.credential()!!
+        var capability = """{"image_input":{"supported":true}}"""
+        var version = AnthropicMessages.VERSION
+        val catalog = AnthropicCatalog.synthetic(keys) { request, _ ->
+            val body = page(a, b).replace("\"Name a\"", """"Name a","capabilities":$capability""")
+            reply(request.newBuilder().header("anthropic-version", version).build(), body)
+        }
+        val first = catalog.load(lease, workspace)
+        assertTrue(first.first().supportsImages)
+        assertFalse(first.last().supportsImages)
+        assertFalse(first.first().matches("wrkspc_Else", lease))
+        assertFalse(first.first().matches(workspace,
+            AnthropicKeyLease(lease.generation + 1, lease.owner, lease.key, lease.epoch)))
+        version = "2023-06-01"
+        assertFalse(catalog.load(lease, workspace).first().supportsImages)
+        assertFalse(first.first().supportsImages)
+        version = AnthropicMessages.VERSION
+        for (bad in listOf("null", "[]", "{}", """{"image_input":true}""", """{"image_input":{}}""",
+            """{"image_input":{"supported":"true"}}""", """{"image_input":{"supported":false}}""",
+            """{"image_input":{"supported":1}}""")) {
+            capability = bad
+            val model = catalog.load(lease, workspace).first()
+            assertFalse(model.supportsImages)
+            assertTrue(model.matches(workspace, lease))
+        }
+    }
+
     @Test fun explicitHeadersCursorAndStableOrder(): Unit = runBlocking {
         assertNull(AnthropicCatalog.production(keys))
         val requests = mutableListOf<Request>()

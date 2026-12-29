@@ -17,6 +17,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.Buffer
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 internal const val WORKSPACE = "anthropic-workspace-id"
@@ -36,10 +38,19 @@ private class DiscoveredModel(
     override val name: String,
     val workspace: String,
     val epoch: Any,
+    val owner: String,
+    val generation: Long,
+    val version: String,
+    val images: Boolean,
+    val discovery: AtomicBoolean,
 ) : NativeModel
 
+internal val NativeModel.supportsImages: Boolean
+    get() = this is DiscoveredModel && version == AnthropicMessages.VERSION && images && discovery.get()
+
 internal fun NativeModel.matches(workspace: String, lease: AnthropicKeyLease) =
-    this is DiscoveredModel && this.workspace == workspace && epoch === lease.epoch
+    this is DiscoveredModel && this.workspace == workspace && epoch === lease.epoch &&
+        owner == lease.owner && generation == lease.generation
 
 internal class CatalogFailure(val problem: AnthropicProblem) : Exception()
 private fun fail(problem: AnthropicProblem = AnthropicProblem.MALFORMED): Nothing = throw CatalogFailure(problem)
@@ -49,7 +60,7 @@ private fun JsonObject.text(field: String) =
 
 private class Page(val rows: List<NativeModel>, val more: Boolean)
 
-private fun parse(response: Response, workspace: String, epoch: Any): Page {
+private fun parse(response: Response, workspace: String, lease: AnthropicKeyLease, current: AtomicBoolean): Page {
     if (response.code != 200) fail(AnthropicProblem.http(response.code))
     if (response.headers.values(WORKSPACE) != listOf(workspace)) fail(AnthropicProblem.CHECK_ACCESS)
     val encoding = response.headers.values("Content-Encoding")
@@ -76,7 +87,10 @@ private fun parse(response: Response, workspace: String, epoch: Any): Page {
         if (name.length !in 1..160 || name.trim() != name ||
             name.any { c -> c.isISOControl() || Character.getType(c) == Character.FORMAT.toInt() ||
                 c == '\u2028' || c == '\u2029' }) fail()
-        DiscoveredModel(id, name, workspace, epoch)
+        val capabilities = row["capabilities"] as? JsonObject
+        val input = capabilities?.get("image_input") as? JsonObject
+        DiscoveredModel(id, name, workspace, lease.epoch, lease.owner, lease.generation,
+            response.request.header("anthropic-version").orEmpty(), input?.get("supported") == JsonPrimitive(true), current)
     }
     val more = when (root["has_more"]) {
         JsonPrimitive(true) -> true
@@ -103,7 +117,7 @@ internal class AnthropicCatalog private constructor(
 
     // Refuse any second network exchange, including status-driven OkHttp follow-ups.
     private class Attempt(val epoch: Any) {
-        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val first = AtomicBoolean(true)
     }
 
     private val client = OkHttpClient.Builder()
@@ -122,8 +136,13 @@ internal class AnthropicCatalog private constructor(
             chain.proceed(request).newBuilder().removeHeader("Retry-After").build()
         }.build()
 
+    private val discovery = AtomicReference<AtomicBoolean>()
+
     suspend fun load(lease: AnthropicKeyLease, workspace: String): List<NativeModel> {
         if (!validWorkspace(workspace)) fail(AnthropicProblem.CHECK_ACCESS)
+        // Retire the prior receipt even on a failed refresh. Rows never capture the catalog or lease.
+        val current = AtomicBoolean(true)
+        discovery.getAndSet(current)?.set(false)
         return coroutineScope {
             val owner = coroutineContext.job
             val retirement = launch {
@@ -131,14 +150,14 @@ internal class AnthropicCatalog private constructor(
                 owner.cancel()
             }
             try {
-                pages(lease, workspace)
+                pages(lease, workspace, current)
             } finally {
                 retirement.cancel()
             }
         }
     }
 
-    private suspend fun pages(lease: AnthropicKeyLease, workspace: String): List<NativeModel> {
+    private suspend fun pages(lease: AnthropicKeyLease, workspace: String, current: AtomicBoolean): List<NativeModel> {
         val rows = mutableListOf<NativeModel>()
         val seen = mutableSetOf<String>()
         repeat(10) {
@@ -151,7 +170,7 @@ internal class AnthropicCatalog private constructor(
                 .header("anthropic-version", AnthropicMessages.VERSION)
                 .header(WORKSPACE, workspace)
                 .header("Accept", "application/json").header("Accept-Encoding", "identity").build()
-            val page = read(request, workspace)
+            val page = read(request, workspace, lease, current)
             if (!keys.current(lease)) throw CancellationException()
             for (row in page.rows) {
                 if (!seen.add(row.id)) fail()
@@ -162,7 +181,7 @@ internal class AnthropicCatalog private constructor(
         fail(AnthropicProblem.LIMIT)
     }
 
-    private suspend fun read(request: Request, workspace: String): Page =
+    private suspend fun read(request: Request, workspace: String, lease: AnthropicKeyLease, current: AtomicBoolean): Page =
         suspendCancellableCoroutine<Result<Page>> { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -178,7 +197,7 @@ internal class AnthropicCatalog private constructor(
                 override fun onResponse(call: Call, response: Response) {
                     val result = response.use {
                         try {
-                            Result.success(parse(it, workspace, (request.tag() as Attempt).epoch))
+                            Result.success(parse(it, workspace, lease, current))
                         } catch (e: Exception) {
                             call.cancel()
                             Result.failure(when (e) {
