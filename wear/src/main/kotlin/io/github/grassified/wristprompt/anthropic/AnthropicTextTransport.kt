@@ -3,6 +3,7 @@ package io.github.grassified.wristprompt.anthropic
 import io.github.grassified.wristprompt.anthropic.AnthropicProblem.*
 import io.github.grassified.wristprompt.auth.AnthropicKeyLease
 import io.github.grassified.wristprompt.auth.AnthropicKeyRepository
+import io.github.grassified.wristprompt.images.ImageException
 import io.github.grassified.wristprompt.storage.SecureStorageException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -11,7 +12,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 private fun failed(problem: AnthropicProblem) = AnthropicResult.Incomplete(problem, "")
@@ -22,6 +22,15 @@ private class MessagesBody(messages: AnthropicRequest) : RequestBody() {
     override fun contentLength() = bytes.size.toLong()
     override fun isOneShot() = true
     override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+}
+
+/** Stop and HTTP compete for one decision. After handoff even a socket error is ambiguous. */
+internal class NativeDispatch {
+    private enum class State { READY, STOPPED, HANDED_OFF }
+    private val state = AtomicReference(State.READY)
+    fun claim() = state.compareAndSet(State.READY, State.HANDED_OFF)
+    fun stop() { state.compareAndSet(State.READY, State.STOPPED) }
+    val handedOff get() = state.get() == State.HANDED_OFF
 }
 
 /** One foreground operation per instance. Stop cancels the caller's own Job. */
@@ -38,8 +47,7 @@ internal class AnthropicTextTransport private constructor(
     }
 
     internal class Operation(val owner: Job, val epoch: Any, val authorized: () -> Boolean = { true },
-        val beforeDispatch: () -> Boolean = { true }) {
-        val dispatched = AtomicBoolean()
+        val dispatch: NativeDispatch = NativeDispatch(), val photos: NativePhotos? = null) {
 
         fun claim(slot: AtomicReference<Operation?>, currentEpoch: () -> Any): Boolean {
             while (true) {
@@ -60,23 +68,36 @@ internal class AnthropicTextTransport private constructor(
     private fun current(op: Operation) =
         active.get() === op && op.owner.isActive && keys.leaseEpoch.value === op.epoch && op.authorized()
 
+    private class DispatchRejected : IOException()
+
+    private fun handOff(chain: Interceptor.Chain) {
+        val op = chain.request().tag() as Operation
+        fun claim() = current(op) && !chain.call().isCanceled() && op.dispatch.claim()
+        val photos = op.photos
+        // Synchronous OkHttp interceptor on the IO reader. Release the store before network IO.
+        val accepted = if (photos == null) claim() else runBlocking(op.owner) {
+            try {
+                photos.store.claimIfVerified(photos.records, ::claim)
+            } catch (_: ImageException) {
+                false
+            }
+        }
+        if (!accepted) throw DispatchRejected()
+    }
+
     private val client = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .connectTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS).callTimeout(90, TimeUnit.SECONDS)
         .apply {
             if (fixture != null) addInterceptor {
-                val op = it.request().tag() as Operation
-                if (!current(op) || !op.beforeDispatch()) throw IOException()
+                handOff(it)
                 fixture(it.request(), it.call())
             }
         }
         .addNetworkInterceptor { chain ->
-            val request = chain.request()
-            val op = request.tag() as Operation
-            if (!current(op) || !op.beforeDispatch() || chain.call().isCanceled() || !op.dispatched.compareAndSet(false, true))
-                throw IOException()
-            chain.proceed(request)
+            handOff(chain)
+            chain.proceed(chain.request())
         }.build()
 
     suspend fun stream(
@@ -93,7 +114,8 @@ internal class AnthropicTextTransport private constructor(
         selected: NativeModel,
         messages: AnthropicRequest,
         authorized: () -> Boolean,
-        beforeDispatch: () -> Boolean = { true },
+        dispatch: NativeDispatch = NativeDispatch(),
+        photos: NativePhotos? = null,
         previewDelta: suspend (String) -> Unit,
     ): AnthropicResult {
         if (!authorized()) return failed(CANCELLED)
@@ -106,7 +128,7 @@ internal class AnthropicTextTransport private constructor(
             coroutineScope {
                 val op = Operation(coroutineContext.job, lease.epoch, {
                     authorized() && (!images || selected.supportsImages)
-                }, beforeDispatch)
+                }, dispatch, photos)
                 // Claim the slot before the first suspension, including the vault read.
                 if (!op.claim(active) { keys.leaseEpoch.value }) return@coroutineScope failed(CHECK_KEY)
                 val retirement = launch {
@@ -189,6 +211,8 @@ internal class AnthropicTextTransport private constructor(
                 }
                 return reject(CANCELLED)
             }
+        } catch (_: DispatchRejected) {
+            return failed(CHECK_REQUEST)
         } catch (_: IOException) {
             return stream.finish(transportInterrupted = true)
         }

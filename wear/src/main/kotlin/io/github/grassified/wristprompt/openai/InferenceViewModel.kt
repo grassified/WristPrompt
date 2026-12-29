@@ -118,6 +118,7 @@ class InferenceViewModel internal constructor(
     internal val nativePhotos = mutablePhotos.asStateFlow()
     private val reviewedPhotos = MutableStateFlow<NativePhotos?>(null)
     internal val approvedPhotos = reviewedPhotos.asStateFlow()
+    private var nativeDispatch: NativeDispatch? = null
     private var nativeReplay: AnthropicTurn.Replay? = null
     internal val nativeResult get() = nativeReplay?.result
     internal val operationEpoch get() = epoch
@@ -398,6 +399,10 @@ class InferenceViewModel internal constructor(
 
     fun stop() {
         if (completionOwner == epoch) return
+        nativeDispatch?.takeIf { chat.value.busy }?.let {
+            it.stop()
+            if (it.handedOff && !conversation.state.busy) conversation.beginNative()
+        }
         val wasChatBusy = conversation.state.busy
         val wasPreparing = !wasChatBusy && chat.value.busy
         if (!wasChatBusy && !wasPreparing && !state.value.busy) return
@@ -722,32 +727,52 @@ class InferenceViewModel internal constructor(
             photos === approvedPhotos.value && ids === imageSelection.selected.value &&
             ids == photos?.ids.orEmpty() && (photos == null || target.model.supportsImages)
         inputRevision++
+        val dispatch = NativeDispatch()
+        nativeDispatch = dispatch
+        fun beginIfSent(): Boolean {
+            if (!dispatch.handedOff) return false
+            if (!conversation.state.busy) conversation.beginNative()
+            return true
+        }
         mutableChat.value = reviewed.copy(stage = ChatStage.STARTING, nativeNotice = null)
         launchOperation {
             try {
-                session.anthropicTurn(repository, target, reviewed.draft, photos, ::current, prepared = {
-                    conversation.beginNative()
-                    publishChat()
-                    onStarted()
-                }, preview = { delta ->
+                session.anthropicTurn(repository, target, reviewed.draft, photos, dispatch, ::current,
+                    prepared = onStarted, preview = { delta ->
+                    check(beginIfSent())
                     conversation.progress(conversation.state.partial + delta)
                     publishChat()
                 }) { result, replay ->
+                    nativeDispatch = null
+                    if (!beginIfSent()) {
+                        reviewedPhotos.value = null
+                        val problem = (result as AnthropicResult.Incomplete).problem
+                        val hint = if (problem == AnthropicProblem.CHECK_REQUEST) "Review the draft and photos again."
+                            else problem.guidance()
+                        mutableChat.value = conversation.state.copy(nativeNotice = "Not sent. $hint")
+                        return@anthropicTurn
+                    }
                     releaseNativePhotos()
                     when (result) {
                         is AnthropicResult.Completed -> {
                             conversation.finishNative(result, replay != null)
                             nativeReplay = replay
                         }
-                        is AnthropicResult.Incomplete -> conversation.incompleteNative(result.problem.guidance(),
-                            result.partialText, result.problem == AnthropicProblem.CANCELLED)
+                        is AnthropicResult.Incomplete -> {
+                            val notice = when (result.problem) {
+                                AnthropicProblem.CHECK_CONNECTION, AnthropicProblem.INTERRUPTED ->
+                                    "Reply interrupted. Charges may still apply. Check the watch connection."
+                                else -> result.problem.guidance()
+                            }
+                            conversation.incompleteNative(notice, result.partialText, result.problem == AnthropicProblem.CANCELLED)
+                        }
                     }
                     publishChat()
                 }
             } catch (failure: Exception) {
                 if (run == epoch && chat.value.busy) {
                     if (!nativeCurrent(target)) clearChat()
-                    else if (!conversation.state.busy) {
+                    else if (!beginIfSent()) {
                         reviewedPhotos.value = null
                         mutableChat.value = conversation.state.copy(nativeNotice = when {
                             failure is SecureStorageException -> AnthropicProblem.CHECK_STORAGE.guidance()
@@ -767,6 +792,8 @@ class InferenceViewModel internal constructor(
                     }
                 }
                 if (failure is CancellationException) throw failure
+            } finally {
+                if (nativeDispatch === dispatch) nativeDispatch = null
             }
         }
     }
@@ -1173,6 +1200,8 @@ class InferenceViewModel internal constructor(
         job.start()
     }
     private fun cancelOperation() {
+        nativeDispatch?.stop()
+        nativeDispatch = null
         epoch++
         inFlightOpenRouter = null
         operation?.cancel()

@@ -99,7 +99,7 @@ class InferenceSession(
 
     internal suspend fun anthropicTurn(
         routes: ActiveRouteRepository, target: AnthropicTarget, prompt: String,
-        photos: NativePhotos?, authorized: () -> Boolean, prepared: () -> Unit,
+        photos: NativePhotos?, dispatch: NativeDispatch, authorized: () -> Boolean, prepared: () -> Unit,
         preview: (String) -> Unit, accept: (AnthropicResult, AnthropicTurn.Replay?) -> Unit,
     ) = coroutineScope {
         val owner = currentCoroutineContext().job
@@ -116,7 +116,7 @@ class InferenceSession(
                 require(photos?.available() != false)
                 prepared()
                 val result = route.transport.streamOwned(lease, target.workspace, target.model, turn.request,
-                    ::current, beforeDispatch = { photos?.available() != false }) { delta ->
+                    ::current, dispatch, photos) { delta ->
                     withContext(Dispatchers.Main.immediate) {
                         routes.withSelection(target.route) {
                             route.keys.publishIfActive(lease) {

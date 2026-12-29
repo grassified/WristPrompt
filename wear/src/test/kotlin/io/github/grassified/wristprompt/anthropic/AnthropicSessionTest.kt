@@ -42,7 +42,8 @@ class AnthropicSessionTest {
         override fun write(plaintext: ByteArray) { bytes = plaintext.copyOf() }
     })
     @get:Rule val temp = TemporaryFolder()
-    private val library by lazy { ImageFileStore(temp.newFolder()) }
+    private val directory by lazy { temp.newFolder() }
+    private val library by lazy { ImageFileStore(directory) }
     private var expected = emptyList<ImageContent>()
     private var validate: (LibraryImage, ImageContent) -> Unit = { record, content ->
         val bitmap = requireNotNull(ImageIO.read(content.image.inputStream()))
@@ -50,6 +51,7 @@ class AnthropicSessionTest {
     }
     private val calls = AtomicInteger()
     private var status = 200
+    private var interruptDispatch = false
     @Volatile private var blockEof = false
     private var failConsumerRead = false
     private val blocked = CompletableDeferred<Unit>()
@@ -71,6 +73,7 @@ class AnthropicSessionTest {
             .toResponseBody()).build()
     }, { req, call ->
         calls.incrementAndGet()
+        if (interruptDispatch) throw java.io.IOException()
         assertEquals(workspace, req.header(WORKSPACE))
         val images = expected.joinToString("") {
             val encoded = Base64.getEncoder().encodeToString(it.image)
@@ -463,6 +466,72 @@ class AnthropicSessionTest {
             vm.newChat()
         }
         assertEquals(3, calls.get())
+    }
+
+    private fun beforeDispatch(change: (NativePhotos) -> Unit) = scenario {
+        val target = ready()
+        val selection = photos(1)
+        approve(target, selection)
+        vm.send { change(selection) }
+        val end = vm.chat.first { !it.busy }
+        assertEquals(0, calls.get())
+        assertEquals("private", end.draft)
+        assertTrue(end.messages.isEmpty())
+        assertNull(end.readOnlyReason)
+        assertSame(selection, vm.nativePhotos.value)
+        assertEquals(selection.ids, vm.imageSelection.selected.value)
+        assertNull(vm.approvedPhotos.value)
+        assertNull(vm.nativeResult)
+        if (end.stage != ChatStage.CANCELLED) {
+            assertTrue(end.nativeNotice.orEmpty().contains("Not sent"))
+            assertFalse(end.nativeNotice.orEmpty().contains("connection"))
+        }
+    }
+
+    @Test fun deletionAtDispatchBoundaryPreservesDraft() = beforeDispatch {
+        runBlocking { library.delete(it.ids.single()) }
+    }
+
+    @Test fun corruptFileAtDispatchBoundaryPreservesDraft() = beforeDispatch {
+        val file = directory.listFiles()!!.single { it.name.endsWith("-image.jpg") }
+        file.writeBytes(ByteArray(file.length().toInt()))
+    }
+
+    @Test fun missingThumbnailAtDispatchBoundaryPreservesDraft() = beforeDispatch {
+        assertTrue(directory.listFiles()!!.single { it.name.endsWith("-thumb.jpg") }.delete())
+    }
+
+    @Test fun stopAtDispatchBoundaryPreservesDraft() = beforeDispatch { vm.stop() }
+
+    @Test fun interruptionBeyondDispatchBoundaryExcludesTurnWithoutRetry() = scenario {
+        val target = ready()
+        approve(target, photos(1))
+        interruptDispatch = true
+        vm.send()
+        val end = vm.chat.first { !it.busy }
+        assertEquals(1, calls.get())
+        assertEquals("", end.draft)
+        assertTrue(end.nativeNotice.orEmpty().contains("Charges may still apply"))
+        assertEquals(ChatMessageStatus.EXCLUDED, end.messages.single().status)
+        assertNull(vm.nativePhotos.value)
+        assertNull(vm.nativeResult)
+    }
+
+    @Test fun stopAfterDispatchBeforeAnyResponseTextExcludesTurn() = scenario {
+        val target = ready()
+        approve(target, photos(1))
+        wire = ""
+        blockEof = true
+        vm.send()
+        blocked.await()
+        vm.stop()
+        cancelled.await()
+        val end = vm.chat.value
+        assertEquals(ChatStage.CANCELLED, end.stage)
+        assertEquals(ChatMessageStatus.EXCLUDED, end.messages.single().status)
+        assertNull(vm.nativePhotos.value)
+        assertNull(vm.nativeResult)
+        assertEquals(1, calls.get())
     }
 
     @Test fun syncAfterDispatchCannotRewriteThePrivateSnapshot() = scenario {

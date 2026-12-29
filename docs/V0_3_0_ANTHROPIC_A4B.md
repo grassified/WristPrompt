@@ -38,8 +38,13 @@ A matching billing agreement alone never authorizes a new set of photos.
   through dispatch. Stop cancels the job and interrupts preparation or the
   OkHttp call. A platform decode may finish before cancellation takes effect.
   Stop cannot reverse server processing or charges. A preflight failure
-  preserves the draft. Once dispatched, the turn owns its snapshot even
-  if library sync changes the source.
+  preserves the draft. At HTTP handoff, verify the pinned records and
+  both file digests under the library lock. Stop and handoff compete for
+  one decision. Release the lock before network IO. If blocked, retain
+  the draft and selection and require fresh photo approval. After handoff,
+  the turn owns its snapshot even if sync changes the source. A missing
+  reply cannot prove non-delivery. Exclude the whole interrupted turn
+  and never retry automatically.
 - Encode only the original request and its verified completion. Check
   canonical decoding against the private files. Revalidate ownership at
   the UI commit. Keep at most one whole candidate in memory. An encoding
