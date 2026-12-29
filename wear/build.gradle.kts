@@ -16,7 +16,9 @@ android {
         targetSdk = 36
         versionCode = 5
         versionName = "0.2.1"
-        testInstrumentationRunner = if (providers.gradleProperty("wristprompt.anthropicKeyAcceptance").orNull == "true")
+        testInstrumentationRunner = if (providers.gradleProperty("wristprompt.nativeStorageAcceptance").orNull == "true")
+            "io.github.grassified.wristprompt.anthropic.NativeStorageInstrumentation"
+        else if (providers.gradleProperty("wristprompt.anthropicKeyAcceptance").orNull == "true")
             "io.github.grassified.wristprompt.auth.AnthropicKeyInstrumentation"
         else if (providers.gradleProperty("wristprompt.openRouterKeyAcceptance").orNull == "true")
             "io.github.grassified.wristprompt.auth.OpenRouterKeyInstrumentation"

@@ -18,7 +18,7 @@ internal class NativeExchange(
 
 /** One complete turn per record. No display text, credentials or materialized image data. */
 internal object AnthropicReplayCodec {
-    private const val MAX_BYTES = 512 * 1024
+    internal const val MAX_BYTES = 512 * 1024
     private val json = Json { encodeDefaults = true }
 
     @Serializable

@@ -61,9 +61,31 @@ internal class AnthropicTurn private constructor(
     class Replay private constructor(
         val result: AnthropicResult.Completed,
         private val bytes: ByteArray,
+        private val appendTarget: NativeAppendTarget?,
         private val files: List<NativeAttachment>,
     ) {
+        /** Never export a mutable reference or strip attachments to fit the text archive. */
+        fun textBytes(expected: ReplayScope, previous: NativeEntry?): ByteArray {
+            require(files.isEmpty())
+            if (previous == null) require(appendTarget == null)
+            else requireNotNull(appendTarget).requireMatch(previous)
+            decodeText(expected, bytes)
+            return bytes.copyOf()
+        }
+
         companion object {
+            fun decodeText(expected: ReplayScope, bytes: ByteArray) =
+                AnthropicReplayCodec.decode(expected, bytes, AnthropicAttachments { _, _ ->
+                    throw IllegalArgumentException("Attachment reservation required")
+                })
+
+            fun verifyText(request: AnthropicBlockRequest, result: AnthropicResult): Replay {
+                require(result is AnthropicResult.Completed && request.user.all { it is AnthropicUserBlock.Text })
+                val bytes = AnthropicReplayCodec.encode(request, result)
+                decodeText(request.scope, bytes)
+                return Replay(result, bytes, request.appendTarget, emptyList())
+            }
+
             suspend fun verify(turn: AnthropicTurn, result: AnthropicResult, current: () -> Boolean): Replay? {
                 if (result !is AnthropicResult.Completed) return null
                 return runInterruptible(Dispatchers.Default) {
@@ -74,7 +96,7 @@ internal class AnthropicTurn private constructor(
                             if (!current()) throw CancellationException()
                         }) { _, id -> turn.files.single { it.record.id == id } }
                         AnthropicReplayCodec.decode(turn.request.scope, bytes, attachments)
-                        Replay(result, bytes, turn.files)
+                        Replay(result, bytes, turn.request.appendTarget, turn.files)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
