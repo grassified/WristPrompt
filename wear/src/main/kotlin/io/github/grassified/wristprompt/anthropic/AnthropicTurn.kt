@@ -63,7 +63,26 @@ internal class AnthropicTurn private constructor(
         private val bytes: ByteArray,
         private val files: List<NativeAttachment>,
     ) {
+        /** Never export a mutable reference or strip attachments to fit the text archive. */
+        fun textBytes(expected: ReplayScope): ByteArray {
+            require(files.isEmpty())
+            decodeText(expected, bytes)
+            return bytes.copyOf()
+        }
+
         companion object {
+            fun decodeText(expected: ReplayScope, bytes: ByteArray) =
+                AnthropicReplayCodec.decode(expected, bytes, AnthropicAttachments { _, _ ->
+                    throw IllegalArgumentException("Attachment reservation required")
+                })
+
+            fun verifyText(request: AnthropicBlockRequest, result: AnthropicResult): Replay {
+                require(result is AnthropicResult.Completed && request.user.all { it is AnthropicUserBlock.Text })
+                val bytes = AnthropicReplayCodec.encode(request, result)
+                decodeText(request.scope, bytes)
+                return Replay(result, bytes, emptyList())
+            }
+
             suspend fun verify(turn: AnthropicTurn, result: AnthropicResult, current: () -> Boolean): Replay? {
                 if (result !is AnthropicResult.Completed) return null
                 return runInterruptible(Dispatchers.Default) {

@@ -49,6 +49,7 @@ def check():
         apk, = folder.glob('*.apk')
         with zipfile.ZipFile(apk) as archive:
             dex = b''.join(archive.read(name) for name in archive.namelist() if name.endswith('.dex'))
+        assert b'NativeStorageInstrumentation' not in dex and b'A5aPrivate' not in dex, (variant, 'A5a fixture leaked into app')
         assert b'AnthropicKeyInstrumentation' not in dex and b'synthetic_a1_' not in dex, (variant, 'A1 fixture leaked into app')
         assert b'MathRenderingInstrumentation' not in dex, (variant, 'math test runner leaked into app')
         assert b'ImageGenerationInstrumentation' not in dex, (variant, 'test runner leaked into app')
