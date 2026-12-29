@@ -48,6 +48,7 @@ internal class AnthropicStream private constructor(
     companion object {
         fun requireCompletion(request: AnthropicBlockRequest, result: AnthropicResult): AnthropicResult.Completed {
             require(result is Verified && result.token === request.token)
+            request.checkCompletion()
             return result
         }
     }

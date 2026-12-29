@@ -68,80 +68,146 @@ internal class AnthropicBlockRequest(
     blocks: List<AnthropicUserBlock>,
     val maxTokens: Int,
     attachments: AnthropicAttachments,
-    // Local optimistic write precondition only. A4b sends one turn and always targets a new conversation.
-    val appendTarget: NativeAppendTarget? = null,
+    continuation: NativeContinuation? = null,
+    checkActive: () -> Unit = {},
 ) : AnthropicRequest {
     override val model = AnthropicModel(scope.model)
     override val body: String
     val user: List<AnthropicUserBlock>
-    val token = Any()
+    private val hasImages: Boolean
+    private val selected = continuation?.model
+    val token: Identity
+
+    // The stream retains this receipt, never the body or historical JPEGs.
+    class Identity(val appendTarget: NativeAppendTarget?, private val wireHash: String,
+        private val imageModel: NativeModel?) {
+        fun checkImages() = require(imageModel == null || imageModel.supportsImages)
+        fun checkBody(body: String) = require(digest(body.encodeToByteArray()) == wireHash)
+    }
+
+    fun eligible(model: NativeModel) = (selected == null || selected === model) &&
+        (!hasImages || model.supportsImages)
+
+    fun checkCompletion() {
+        token.checkImages()
+        token.checkBody(body)
+    }
 
     init {
         require(blocks.size in 1..MAX_BLOCKS)
         user = Collections.unmodifiableList(blocks.toList())
-        val expected = checkUser(scope, user, maxTokens)
-        body = render(scope, user, maxTokens) { Base64.getEncoder().encodeToString(attachments.read(scope, it)) }
-        require(body.encodeToByteArray().size == expected)
+        val history = continuation?.history
+        val expected = preflight(scope, user, maxTokens, continuation, checkActive)
+        hasImages = user.any { it is AnthropicUserBlock.Jpeg } ||
+            history?.exchanges.orEmpty().any { turn -> turn.user.any { it is AnthropicUserBlock.Jpeg } }
+        body = render(scope, user, maxTokens, history, checkActive) { exchange, index, record ->
+            checkActive()
+            val bytes = if (exchange == null) attachments.read(scope, record) else exchange.attachment(index).image
+            checkActive()
+            Base64.getEncoder().encodeToString(bytes)
+        }
+        val wire = body.encodeToByteArray()
+        require(wire.size == expected)
+        token = Identity(history?.appendTarget, digest(wire), selected?.takeIf { hasImages })
+        checkActive()
+        token.checkImages()
     }
 
     companion object {
         const val MAX_BLOCKS = 64
         const val MAX_BODY = 4 * 1024 * 1024
+        const val OUTPUT_TOKENS = 1024
 
-        // Count escaped text, keys and punctuation with empty data before reading any image.
         private fun render(
-            scope: ReplayScope, user: List<AnthropicUserBlock>, maxTokens: Int, data: (LibraryImage) -> String,
+            scope: ReplayScope, user: List<AnthropicUserBlock>, maxTokens: Int, history: NativeConversation?,
+            checkActive: () -> Unit, data: (NativeExchange?, Int, LibraryImage) -> String,
         ) = buildJsonObject {
             put("model", scope.model)
             put("max_tokens", maxTokens)
             put("stream", true)
             putJsonArray("messages") {
-                addJsonObject {
+                fun userMessage(blocks: List<AnthropicUserBlock>, exchange: NativeExchange?) = addJsonObject {
                     put("role", "user")
                     putJsonArray("content") {
-                        for (block in user) addJsonObject {
-                            when (block) {
-                                is AnthropicUserBlock.Text -> {
-                                    put("type", "text")
-                                    put("text", block.text)
-                                }
-                                is AnthropicUserBlock.Jpeg -> {
-                                    put("type", "image")
-                                    putJsonObject("source") {
-                                        put("type", "base64")
-                                        put("media_type", "image/jpeg")
-                                        put("data", data(block.record))
+                        blocks.forEachIndexed { index, block ->
+                            addJsonObject {
+                                when (block) {
+                                    is AnthropicUserBlock.Text -> {
+                                        put("type", "text")
+                                        put("text", block.text)
+                                    }
+                                    is AnthropicUserBlock.Jpeg -> {
+                                        put("type", "image")
+                                        putJsonObject("source") {
+                                            put("type", "base64")
+                                            put("media_type", "image/jpeg")
+                                            put("data", data(exchange, index, block.record))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                for (exchange in history?.exchanges.orEmpty()) {
+                    checkActive()
+                    userMessage(exchange.user, exchange)
+                    addJsonObject {
+                        put("role", "assistant")
+                        putJsonArray("content") {
+                            for (block in exchange.assistant) addJsonObject {
+                                put("type", "text")
+                                put("text", block.text)
+                            }
+                        }
+                    }
+                }
+                checkActive()
+                userMessage(user, null)
             }
         }.toString()
 
-        internal fun checkUser(scope: ReplayScope, blocks: List<AnthropicUserBlock>, maxTokens: Int): Int {
+        fun checkUser(scope: ReplayScope, blocks: List<AnthropicUserBlock>, maxTokens: Int) =
+            preflight(scope, blocks, maxTokens, null) {}
+
+        // Count escaped JSON and padded Base64 before reading new files or copying historical images.
+        fun preflight(scope: ReplayScope, blocks: List<AnthropicUserBlock>, maxTokens: Int,
+            continuation: NativeContinuation?, checkActive: () -> Unit): Int {
+            checkActive()
             require(maxTokens in 1..4096)
-            require(blocks.size in 1..MAX_BLOCKS)
-            val ids = mutableSetOf<String>()
+            val history = continuation?.history
+            if (history != null) require(history.summary.scope == scope && maxTokens == OUTPUT_TOKENS)
             var text = 0
+            var images = 0
             var encoded = 0
-            for (block in blocks) when (block) {
-                is AnthropicUserBlock.Text -> {
-                    require(block.text.length <= 16_384 && block.text.isNotBlank())
-                    require(Charsets.UTF_8.newEncoder().canEncode(block.text))
-                    text += block.text.encodeToByteArray().size
-                    require(text <= 64 * 1024)
-                }
-                is AnthropicUserBlock.Jpeg -> {
-                    val record = block.record
-                    ImageWire.validate(record)
-                    require(!record.deleted && ids.add(record.id) && ids.size <= ImageLimits.MAX_BATCH)
-                    encoded += 4 * ((record.imageBytes + 2) / 3)
+            fun count(parts: List<AnthropicUserBlock>) {
+                checkActive()
+                require(parts.size in 1..MAX_BLOCKS)
+                val ids = mutableSetOf<String>()
+                for (block in parts) when (block) {
+                    is AnthropicUserBlock.Text -> {
+                        require(block.text.length <= 16_384 && block.text.isNotBlank())
+                        require(Charsets.UTF_8.newEncoder().canEncode(block.text))
+                        text += block.text.encodeToByteArray().size
+                        require(text <= 64 * 1024)
+                    }
+                    is AnthropicUserBlock.Jpeg -> {
+                        val record = block.record
+                        ImageWire.validate(record)
+                        images++
+                        require(!record.deleted && ids.add(record.id) && images <= ImageLimits.MAX_BATCH)
+                        encoded += 4 * ((record.imageBytes + 2) / 3)
+                    }
                 }
             }
-            val overhead = render(scope, blocks, maxTokens) { "" }.encodeToByteArray().size
+            for (exchange in history?.exchanges.orEmpty()) count(exchange.user)
+            count(blocks)
+            if (images > 0 && continuation != null) require(continuation.model.supportsImages)
+            val overhead = render(scope, blocks, maxTokens, history, checkActive) { _, _, _ -> "" }
+                .encodeToByteArray().size
             require(overhead <= 128 * 1024 && overhead + encoded <= MAX_BODY)
+            history?.checkCapacity(blocks, maxTokens)
+            checkActive()
             return overhead + encoded
         }
     }

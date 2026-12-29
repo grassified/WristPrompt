@@ -9,8 +9,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.security.keystore.KeyInfo
+import io.github.grassified.wristprompt.auth.*
+import io.github.grassified.wristprompt.bridge.BridgeProtocol
 import io.github.grassified.wristprompt.images.AndroidImages
 import io.github.grassified.wristprompt.storage.ConversationStorageException
+import io.github.grassified.wristprompt.storage.SecretRecord
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -73,9 +79,37 @@ class NativeStorageInstrumentation : Instrumentation() {
         }
     }
 
-    private fun candidate(binding: ReplayScope, text: String, target: NativeAppendTarget? = null): AnthropicTurn.Replay {
-        val request = AnthropicBlockRequest(binding, listOf(AnthropicUserBlock.Text(text)), 128,
-            AnthropicAttachments { _, _ -> error("unexpected") }, target)
+    // Reproduce the fixed A5a migration scope in memory. Discovery terminates before DNS.
+    private val synthetic: Pair<AnthropicTarget, AnthropicKeyLease> by lazy {
+        val pending = AnthropicKeyBinding("anthropic", "ANTHROPIC_API_KEY", 1, "watch", "phone",
+            BridgeProtocol.newHostId(), BridgeProtocol.newRequestId(), BridgeProtocol.newRequestId(),
+            scope.generation, 1, 1 + BridgeProtocol.REQUEST_LIFETIME_MS)
+        val vault = """{"provider":"anthropic","billing":"ANTHROPIC_API_KEY","schema":1,""" +
+            """"generation":${scope.generation},"key":"fixture","owner":"${scope.owner}",""" +
+            """"pending":${ProfileProtocol.json.encodeToString(pending)},"ready":false,"committed":null}"""
+        val keys = AnthropicKeyRepository(object : SecretRecord {
+            override fun read() = vault.encodeToByteArray()
+            override fun write(plaintext: ByteArray) = error("read only")
+        })
+        val catalog = AnthropicCatalog.synthetic(keys) { request, _ ->
+            val data = """{"data":[{"type":"model","id":"claude-test","display_name":"Test",
+                "capabilities":{"image_input":{"supported":true}}}],"has_more":false,
+                "first_id":"claude-test","last_id":"claude-test"}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .header(WORKSPACE, scope.workspace).body(data.toResponseBody()).build()
+        }
+        runBlocking {
+            val lease = checkNotNull(keys.credential())
+            val model = catalog.load(lease, scope.workspace).single()
+            AnthropicTarget(RouteSelection(InferenceRoute.ANTHROPIC_API_KEY, 1), scope.workspace, model, lease) to lease
+        }
+    }
+
+    private fun continuation(history: NativeConversation) = NativeContinuation(history, synthetic.first, synthetic.second)
+
+    private fun candidate(binding: ReplayScope, text: String, target: NativeConversation? = null): AnthropicTurn.Replay {
+        val request = AnthropicBlockRequest(binding, listOf(AnthropicUserBlock.Text(text)), 1024,
+            AnthropicAttachments { _, _ -> error("unexpected") }, target?.let(::continuation))
         return AnthropicTurn.Replay.verifyText(request, complete(request))
     }
 
@@ -127,7 +161,7 @@ class NativeStorageInstrumentation : Instrumentation() {
         val first = candidate(scope, question)
         store.append(scope, 0, first, title)
         rejects { store.append(scope, 1, first) }
-        val target = checkNotNull(store.load(scope)).appendTarget
+        val target = checkNotNull(store.load(scope))
         val second = candidate(scope, question + "2", target)
         store.append(scope, 1, second)
         rejects { store.append(scope, 2, second) }
@@ -144,7 +178,7 @@ class NativeStorageInstrumentation : Instrumentation() {
         rejects { store.rename(foreign, 2, title) }
         rejects { store.delete(foreign, 2) }
         rejects { store.append(scope, 2, candidate(other, question)) }
-        val pending = candidate(scope, question, checkNotNull(store.load(scope)).appendTarget)
+        val pending = candidate(scope, question, checkNotNull(store.load(scope)))
         check(store.rename(scope, 2, title + "2").revision == 3L)
         rejects { store.append(scope, 3, pending) }
         rejects { store.rename(scope, 2, title) }
@@ -204,10 +238,10 @@ class NativeStorageInstrumentation : Instrumentation() {
     }
     private val image by lazy { photo.record("22345678-1234-4234-8234-123456789abc").copy(revision = 7) }
 
-    private suspend fun withImage(binding: ReplayScope, target: NativeAppendTarget): AnthropicTurn.Replay {
+    private suspend fun withImage(binding: ReplayScope, target: NativeConversation): AnthropicTurn.Replay {
         val blocks = listOf(AnthropicUserBlock.Text(question), AnthropicUserBlock.Jpeg(image))
-        val turn = AnthropicTurn.fromSnapshots(binding, blocks, 128, listOf(NativeAttachment(binding, image, photo)),
-            target, { true }) { record, content -> AndroidImages.validate(record, content) }
+        val turn = AnthropicTurn.fromSnapshots(binding, blocks, 1024, listOf(NativeAttachment(binding, image, photo)),
+            continuation(target), { true }) { record, content -> AndroidImages.validate(record, content) }
         return checkNotNull(AnthropicTurn.Replay.verify(turn, complete(turn.request)) { true })
     }
 
@@ -221,14 +255,14 @@ class NativeStorageInstrumentation : Instrumentation() {
         step = "image publication"
         check(marker.readText() != pid && !ready.exists())
         database().use { check(it.version == 2) }
-        val target = checkNotNull(store.load(scope)).appendTarget
+        val target = checkNotNull(store.load(scope))
         val first = withImage(scope, target)
         val stale = withImage(scope, target)
         store.append(scope, 3, first)
         rejects { store.append(scope, 4, first) }
         rejects { store.append(scope, 4, stale) }
-        store.append(scope, 4, withImage(scope, checkNotNull(store.load(scope)).appendTarget))
-        store.append(other, 1, withImage(other, checkNotNull(store.load(other)).appendTarget))
+        store.append(scope, 4, withImage(scope, checkNotNull(store.load(scope))))
+        store.append(other, 1, withImage(other, checkNotNull(store.load(other))))
         checkNotNull(store.load(scope)).exchanges.takeLast(2).forEach(::exact)
         inspect()
         marker.writeText(pid)
@@ -339,18 +373,18 @@ class NativeStorageInstrumentation : Instrumentation() {
             database().use { check(it.version == version); it.version = 2 }
         }
         step = "quota"
-        for (i in 4 until 14) {
-            store.append(scope, i + 1L, withImage(scope, checkNotNull(store.load(scope)).appendTarget))
+        for (i in 4 until 8) {
+            store.append(scope, i + 1L, withImage(scope, checkNotNull(store.load(scope))))
         }
-        val overLimit = withImage(scope, checkNotNull(store.load(scope)).appendTarget)
-        rejects { store.append(scope, 15, overLimit) }
-        check(store.load(scope)?.summary?.revision == 15L)
-        for (i in 14 until 16) {
-            val target = checkNotNull(store.load(scope)).appendTarget
+        val six = checkNotNull(store.load(scope))
+        check(runCatching { withImage(scope, six) }.exceptionOrNull() is IllegalArgumentException)
+        check(store.load(scope)?.summary?.revision == 9L)
+        for (i in 8 until 16) {
+            val target = checkNotNull(store.load(scope))
             store.append(scope, i + 1L, candidate(scope, question + i, target))
         }
-        val full = checkNotNull(store.load(scope)).appendTarget
-        rejects { store.append(scope, 17, candidate(scope, question, full)) }
+        val full = checkNotNull(store.load(scope))
+        check(runCatching { candidate(scope, question, full) }.exceptionOrNull() is IllegalArgumentException)
         check(store.load(scope)?.exchanges?.size == 16)
         step = "tombstone"
         store.delete(scope, 17)

@@ -121,13 +121,13 @@ internal class AnthropicTextTransport private constructor(
         if (!authorized()) return failed(CANCELLED)
         if (!selected.matches(workspace, lease)) return failed(CHECK_ACCESS)
         if (messages is AnthropicBlockRequest && !messages.scope.matches(lease, workspace)) return failed(CHECK_ACCESS)
-        val images = messages is AnthropicBlockRequest && messages.user.any { it is AnthropicUserBlock.Jpeg }
-        if (images && !selected.supportsImages) return failed(UNSUPPORTED)
+        val blocks = messages as? AnthropicBlockRequest
+        if (blocks?.eligible(selected) == false) return failed(UNSUPPORTED)
         if (selected.id != messages.model.id) return failed(MODEL_MISMATCH)
         return try {
             coroutineScope {
                 val op = Operation(coroutineContext.job, lease.epoch, {
-                    authorized() && (!images || selected.supportsImages)
+                    authorized() && blocks?.eligible(selected) != false
                 }, dispatch, photos)
                 // Claim the slot before the first suspension, including the vault read.
                 if (!op.claim(active) { keys.leaseEpoch.value }) return@coroutineScope failed(CHECK_KEY)
