@@ -16,26 +16,6 @@ internal class NativeHistoryScope(
 }
 
 internal class NativeSummary(val scope: ReplayScope, val title: String, val revision: Long, val count: Int)
-internal class NativeConversation(entry: NativeEntry, val exchanges: List<NativeExchange>) {
-    val summary = entry.summary()
-    val appendTarget = NativeAppendTarget(entry)
-}
-
-/** Captured before request construction. The ordered prefix fixes both history and next position. */
-internal class NativeAppendTarget(entry: NativeEntry) {
-    private val scope = entry.scope
-    private val revision = entry.revision
-    private val prefix = entry.hashes.toList()
-    private val photos = entry.photos.toList()
-
-    init { require(!entry.deleted) }
-
-    fun requireMatch(current: NativeEntry) {
-        current.requireLive(scope, revision)
-        require(current.hashes == prefix && current.photos == photos)
-    }
-}
-
 /** A slot is permanent. Even deletion retains the authenticated scope and advances revision. */
 @Serializable
 internal class NativeEntry(
@@ -51,7 +31,7 @@ internal class NativeEntry(
 
     init {
         require(revision > 0 && revision >= hashes.size)
-        require(photos.size <= 12 && photos.sumOf { it.bytes } <= 4 * 1024 * 1024)
+        require(photos.size <= MAX_PHOTOS && photos.sumOf { it.bytes } <= MAX_PHOTO_BYTES)
         var last = -1
         photos.forEach {
             val index = it.position * AnthropicBlockRequest.MAX_BLOCKS + it.block
@@ -62,9 +42,16 @@ internal class NativeEntry(
         if (deleted) require(title.isEmpty() && bytes == 0 && revision > 1)
         else {
             require(title.length in 1..120 && title.isNotBlank() && Charsets.UTF_8.newEncoder().canEncode(title))
-            require(hashes.size <= 16 && hashes.all { it.matches(Regex("[0-9a-f]{64}")) })
-            require(bytes in 1..2 * 1024 * 1024)
+            require(hashes.size <= MAX_TURNS && hashes.all { it.matches(Regex("[0-9a-f]{64}")) })
+            require(bytes in 1..MAX_BYTES)
         }
+    }
+
+    companion object {
+        const val MAX_TURNS = 16
+        const val MAX_BYTES = 2 * 1024 * 1024
+        const val MAX_PHOTOS = 12
+        const val MAX_PHOTO_BYTES = 4 * 1024 * 1024
     }
 
     fun requireLive(expected: ReplayScope, expectedRevision: Long) {
@@ -80,10 +67,15 @@ internal class NativeCatalog(val entries: List<NativeEntry>, val version: Int) {
     init {
         require(version in 1..2 && entries.size <= 128 && entries.count { !it.deleted } <= 32)
         require(entries.distinctBy { it.scope.conversation }.size == entries.size)
-        require(entries.sumOf { it.bytes } <= 8 * 1024 * 1024)
+        require(entries.sumOf { it.bytes } <= MAX_BYTES)
         val photos = entries.flatMap { it.photos }
         require(version == 2 || photos.isEmpty())
-        require(photos.size <= 48 && photos.sumOf { it.bytes.toLong() } <= 8L * 1024 * 1024)
+        require(photos.size <= MAX_PHOTOS && photos.sumOf { it.bytes.toLong() } <= MAX_BYTES)
+    }
+
+    companion object {
+        const val MAX_BYTES = 8 * 1024 * 1024
+        const val MAX_PHOTOS = 48
     }
 
     fun slot(scope: ReplayScope): Int = entries.indexOfFirst { it.scope.conversation == scope.conversation }
@@ -145,7 +137,7 @@ internal class NativeArchive(
             require(initialTitle == null)
         }
         val hashes = previous?.hashes.orEmpty()
-        val (bytes, exchange) = candidate.forArchive(scope, previous, checkImage)
+        val (bytes, exchange) = candidate.forArchive(scope, previous, slot, checkImage)
         checkActive()
         val record = GcmRecord.encrypt(bytes, key, aad(scope, slot, hashes.size))
         require(record.size <= MAX_EXCHANGE)

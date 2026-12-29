@@ -43,6 +43,10 @@ internal object AnthropicReplayCodec {
         val stop: String = "end_turn",
     )
 
+    // A nonblank one-byte assistant block is the smallest possible completed exchange.
+    fun minimumBytes(scope: ReplayScope, user: List<AnthropicUserBlock>, tokens: Int) =
+        canonical(Record(scope, tokens, user, listOf("x"))).size
+
     fun encode(request: AnthropicBlockRequest, result: AnthropicResult): ByteArray {
         val completed = AnthropicStream.requireCompletion(request, result)
         val record = Record(request.scope, request.maxTokens, request.user, completed.blocks.map { it.text })

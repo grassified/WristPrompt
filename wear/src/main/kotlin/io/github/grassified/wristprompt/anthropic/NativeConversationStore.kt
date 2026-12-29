@@ -50,7 +50,7 @@ internal class NativeConversationStore(context: Context) {
         val slot = catalog.slot(scope)
         val entry = catalog.entries.getOrNull(slot) ?: return@access null
         require(entry.scope == scope)
-        if (entry.deleted) null else NativeConversation(entry, read(slot, entry))
+        if (entry.deleted) null else read(slot, entry)
     }
 
     suspend fun append(scope: ReplayScope, revision: Long, candidate: AnthropicTurn.Replay,
@@ -173,11 +173,11 @@ internal class NativeConversationStore(context: Context) {
         private fun bounded(limit: Int) =
             "CASE WHEN typeof(payload)='blob' AND length(payload) BETWEEN 30 AND $limit THEN payload END"
 
-        var catalog = db.rawQuery("SELECT id=1,${bounded(NativeArchive.MAX_CATALOG)} FROM catalog LIMIT 2", null).use {
+        private var directory = db.rawQuery("SELECT id=1,${bounded(NativeArchive.MAX_CATALOG)} FROM catalog LIMIT 2", null).use {
             require(it.count == 1 && it.moveToFirst() && it.getInt(0) == 1 && !it.isNull(1))
-            archive.open(it.getBlob(1), version)
+            NativeConversation.Directory(archive, it.getBlob(1), version)
         }
-            private set
+        val catalog get() = directory.catalog
 
         init {
             // A single bounded scan also rejects missing tails, orphan rows and partial catalog rollbacks.
@@ -206,9 +206,10 @@ internal class NativeConversationStore(context: Context) {
             require(catalog.version == 1)
             // Refuse to bless malformed or non-text v1 history. Keep every original ciphertext and slot.
             catalog.entries.forEachIndexed { slot, entry -> if (!entry.deleted) read(slot, entry) }
-            catalog = NativeCatalog(catalog.entries, 2)
+            val sealed = archive.seal(NativeCatalog(catalog.entries, 2))
+            directory = NativeConversation.Directory(archive, sealed, 2)
             db.execSQL(ATTACHMENTS)
-            publish(archive.seal(catalog))
+            publish(sealed)
             db.version = 2
         }
 
@@ -238,17 +239,15 @@ internal class NativeConversationStore(context: Context) {
             rows.getBlob(0)
         }
 
-        fun read(slot: Int, entry: NativeEntry): List<NativeExchange> = db.rawQuery(
+        fun read(slot: Int, entry: NativeEntry): NativeConversation = db.rawQuery(
             "SELECT ${bounded(NativeArchive.MAX_EXCHANGE)} FROM exchanges WHERE slot=? ORDER BY position LIMIT 17",
             arrayOf(slot.toString())).use { rows ->
-            buildList {
-                while (rows.moveToNext()) {
-                    val position = size
-                    val photos = entry.photos.filter { it.position == position }
-                    add(archive.restore(entry.scope, slot, position, rows.getBlob(0), photos) { photo(slot, it) })
-                }
-                require(size == entry.hashes.size)
-            }
+            val history = directory.load(entry.scope, slot, {
+                require(rows.moveToNext())
+                rows.getBlob(0)
+            }) { photo(slot, it) }
+            require(!rows.moveToNext())
+            history
         }
 
         fun live(slot: Int, scope: ReplayScope, revision: Long): NativeEntry {
