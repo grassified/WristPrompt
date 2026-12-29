@@ -149,6 +149,12 @@ adb shell am instrument -w -e checkpoint reopen "$runner"
 adb shell am instrument -w -e checkpoint verify "$runner"
 ```
 
+Require PASS for prepare, reopen and verify. The interrupt process must end
+by force-stop while its transaction is open. Before the first database open,
+reopen checks a separate readiness file tied to the interrupted PID and a
+journal larger than 512 bytes, then consumes readiness. Skipping interrupt,
+timing out through normal rollback or repeating reopen must fail.
+
 **VERIFIED ON EMULATOR** · One disposable API 36 x86_64 Wear large round
 AVD. Checked Keystore key properties, missing-key refusal with a sentinel
 file, native SQLite restart, force-stop during an uncommitted test transaction,

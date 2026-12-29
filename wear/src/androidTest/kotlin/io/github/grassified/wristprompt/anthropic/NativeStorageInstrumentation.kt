@@ -31,6 +31,8 @@ class NativeStorageInstrumentation : Instrumentation() {
     private val dir get() = targetContext.noBackupFilesDir
     private val path get() = File(dir, "anthropic-native.db")
     private val marker get() = File(dir, "A5aPrivatePid")
+    private val ready get() = File(dir, "A5aPrivateInterruptReady")
+    private val journal get() = File(dir, path.name + "-journal")
     private val pid get() = Process.myPid().toString()
     private lateinit var store: NativeConversationStore
     private var step = "guard"
@@ -99,7 +101,7 @@ class NativeStorageInstrumentation : Instrumentation() {
     private fun keys() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private suspend fun prepare() {
-        check(!marker.exists() && !path.exists() && !keys().containsAlias(alias))
+        check(!marker.exists() && !ready.exists() && !path.exists() && !keys().containsAlias(alias))
         step = "missing key"
         val sentinel = ByteArray(128) { 1 }
         path.writeBytes(sentinel)
@@ -141,26 +143,34 @@ class NativeStorageInstrumentation : Instrumentation() {
         .setJournalMode("DELETE").setErrorHandler { error("corrupt") }.build())
 
     private fun interrupt() {
-        check(marker.readText() != pid)
+        check(marker.readText() != pid && !ready.exists())
         step = "journal"
         database().use { db ->
             db.beginTransaction()
             try {
                 db.execSQL("DELETE FROM exchanges")
                 db.execSQL("UPDATE catalog SET payload=zeroblob(4194304)")
-                check(File(dir, path.name + "-journal").length() > 512)
+                check(journal.length() > 512)
                 inspect()
                 marker.writeText(pid)
+                ready.writeText(pid)
                 sendStatus(1, Bundle().apply { putString("stream", "A5a interruption ready\n") })
                 // The host force-stops only this disposable app while the transaction remains open.
                 Thread.sleep(60_000)
                 error("host timeout")
-            } finally { db.endTransaction() }
+            } finally {
+                // Normal rollback (including host timeout) must never count as a crash.
+                try { ready.delete() } finally { db.endTransaction() }
+            }
         }
     }
 
     private suspend fun reopen() {
-        check(marker.readText() != pid)
+        step = "interruption evidence"
+        val interrupted = marker.readText()
+        check(interrupted != pid && ready.readText() == interrupted && journal.length() > 512)
+        // Consume before SQLite can recover the journal. A second reopen cannot reuse the evidence.
+        check(ready.delete())
         step = "restart"
         val restored = checkNotNull(store.load(scope))
         check(restored.summary.revision == 3L && restored.summary.title == title + "2")
