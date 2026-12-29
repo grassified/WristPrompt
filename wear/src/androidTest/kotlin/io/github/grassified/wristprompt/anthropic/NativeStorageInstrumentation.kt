@@ -4,15 +4,18 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.pm.ApplicationInfo
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.security.keystore.KeyInfo
+import io.github.grassified.wristprompt.images.AndroidImages
 import io.github.grassified.wristprompt.storage.ConversationStorageException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.SecretKey
@@ -53,16 +56,18 @@ class NativeStorageInstrumentation : Instrumentation() {
             runBlocking {
                 when (checkpoint) {
                     "prepare" -> prepare()
+                    "migrate" -> migrate()
+                    "photos" -> photos()
                     "interrupt" -> interrupt()
                     "reopen" -> reopen()
                     "verify" -> verify()
                     else -> error("checkpoint")
                 }
             }
-            result.putString("stream", "PASS A5a $checkpoint\n")
+            result.putString("stream", "PASS A5b $checkpoint\n")
             finish(Activity.RESULT_OK, result)
         } catch (_: Exception) {
-            result.putString("stream", "FAIL A5a $step\n")
+            result.putString("stream", "FAIL A5b $step\n")
             finish(Activity.RESULT_CANCELED, result)
         }
     }
@@ -70,6 +75,10 @@ class NativeStorageInstrumentation : Instrumentation() {
     private fun candidate(binding: ReplayScope, text: String, target: NativeAppendTarget? = null): AnthropicTurn.Replay {
         val request = AnthropicBlockRequest(binding, listOf(AnthropicUserBlock.Text(text)), 128,
             AnthropicAttachments { _, _ -> error("unexpected") }, target)
+        return AnthropicTurn.Replay.verifyText(request, complete(request))
+    }
+
+    private fun complete(request: AnthropicBlockRequest): AnthropicResult {
         fun event(type: String, fields: String = "") = "event: $type\ndata: {\"type\":\"$type\"$fields}\n\n"
         val wire = event("message_start",
             ""","message":{"type":"message","role":"assistant","id":"msg_a","model":"claude-test","content":[],"stop_reason":null}""") +
@@ -78,7 +87,7 @@ class NativeStorageInstrumentation : Instrumentation() {
             event("message_delta", ""","delta":{"stop_reason":"end_turn"}""") + event("message_stop")
         val stream = AnthropicStream(request, Job())
         check(stream.feed(wire.encodeToByteArray()))
-        return AnthropicTurn.Replay.verifyText(request, stream.finish())
+        return stream.finish()
     }
 
     private suspend fun rejects(block: suspend () -> Unit) {
@@ -90,7 +99,12 @@ class NativeStorageInstrumentation : Instrumentation() {
         for (file in checkNotNull(dir.listFiles()).filter { it.name.startsWith(path.name) }) {
             check(file.length() <= 12 * 1024 * 1024)
             val raw = file.readBytes().toString(Charsets.ISO_8859_1)
-            for (token in listOf(question, answer, title, scope.workspace, scope.owner, scope.model)) {
+            for (bytes in listOf(photo.image, photo.thumbnail)) {
+                check(!raw.contains(bytes.toString(Charsets.ISO_8859_1)))
+                check(!raw.contains(java.util.Base64.getEncoder().encodeToString(bytes)))
+            }
+            for (token in listOf(question, answer, title, scope.workspace, scope.owner, scope.model,
+                image.id, image.imageDigest, image.thumbDigest)) {
                 for (charset in listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE)) {
                     check(!raw.contains(token.toByteArray(charset).toString(Charsets.ISO_8859_1)))
                 }
@@ -142,19 +156,97 @@ class NativeStorageInstrumentation : Instrumentation() {
     private fun database() = SQLiteDatabase.openDatabase(path, SQLiteDatabase.OpenParams.Builder()
         .setJournalMode("DELETE").setErrorHandler { error("corrupt") }.build())
 
+    private fun payload(sql: String) = database().use { db ->
+        db.rawQuery("SELECT payload FROM $sql", null).use { check(it.moveToFirst()); it.getBlob(0) }
+    }
+
+    private suspend fun migrate() {
+        step = "baseline"
+        check(marker.readText() != pid && !ready.exists())
+        database().use { check(it.version == 1) }
+        val archive = NativeArchive(keys().getKey(alias, null) as SecretKey)
+        val old = archive.open(payload("catalog"), 1)
+        check(old.entries.size == 2 && old.entries[0].scope == scope && old.entries[1].scope == other)
+        val retired = other.copy(generation = 1, conversation = "12345678-1234-4234-8234-123456789abf")
+        val legacy = old.replace(2, NativeEntry(retired, "", 9, emptyList(), 0))
+        val before = archive.seal(legacy)
+        database().use { it.execSQL("UPDATE catalog SET payload=?", arrayOf(before)) }
+        step = "migration rollback"
+        rejects { store.rename(scope, 1, title) }
+        database().use { db ->
+            check(db.version == 1)
+            check(db.compileStatement("SELECT count(*) FROM sqlite_master WHERE name='attachments'").simpleQueryForLong() == 0L)
+        }
+        check(before.contentEquals(payload("catalog")))
+        step = "migration"
+        check(store.load(scope)?.summary?.revision == 3L)
+        database().use { check(it.version == 2) }
+        val migrated = archive.open(payload("catalog"), 2)
+        check(migrated.entries.size == 3)
+        legacy.entries.forEachIndexed { index, entry ->
+            val now = migrated.entries[index]
+            check(now.scope == entry.scope && now.title == entry.title && now.revision == entry.revision)
+            check(now.hashes == entry.hashes && now.bytes == entry.bytes && now.photos.isEmpty())
+        }
+        check(store.load(retired) == null)
+        rejects { store.append(retired, 0, candidate(retired, question), title) }
+        marker.writeText(pid)
+    }
+
+    private val photo by lazy {
+        val bitmap = Bitmap.createBitmap(480, 320, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xff3388aa.toInt())
+        val output = ByteArrayOutputStream()
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+        bitmap.recycle()
+        AndroidImages.normalize(output.toByteArray())
+    }
+    private val image by lazy { photo.record("22345678-1234-4234-8234-123456789abc").copy(revision = 7) }
+
+    private suspend fun withImage(binding: ReplayScope, target: NativeAppendTarget): AnthropicTurn.Replay {
+        val blocks = listOf(AnthropicUserBlock.Text(question), AnthropicUserBlock.Jpeg(image))
+        val turn = AnthropicTurn.fromSnapshots(binding, blocks, 128, listOf(NativeAttachment(binding, image, photo)),
+            target, { true }) { record, content -> AndroidImages.validate(record, content) }
+        return checkNotNull(AnthropicTurn.Replay.verify(turn, complete(turn.request)) { true })
+    }
+
+    private fun exact(exchange: NativeExchange) {
+        check((exchange.user[1] as AnthropicUserBlock.Jpeg).record == image)
+        val file = exchange.attachment(1)
+        check(file.image.contentEquals(photo.image) && file.thumbnail.contentEquals(photo.thumbnail))
+    }
+
+    private suspend fun photos() {
+        step = "image publication"
+        check(marker.readText() != pid && !ready.exists())
+        database().use { check(it.version == 2) }
+        val target = checkNotNull(store.load(scope)).appendTarget
+        val first = withImage(scope, target)
+        val stale = withImage(scope, target)
+        store.append(scope, 3, first)
+        rejects { store.append(scope, 4, first) }
+        rejects { store.append(scope, 4, stale) }
+        store.append(scope, 4, withImage(scope, checkNotNull(store.load(scope)).appendTarget))
+        store.append(other, 1, withImage(other, checkNotNull(store.load(other)).appendTarget))
+        checkNotNull(store.load(scope)).exchanges.takeLast(2).forEach(::exact)
+        inspect()
+        marker.writeText(pid)
+    }
+
     private fun interrupt() {
         check(marker.readText() != pid && !ready.exists())
         step = "journal"
         database().use { db ->
             db.beginTransaction()
             try {
+                check(db.version == 2 && db.delete("attachments", null, null) == 3)
                 db.execSQL("DELETE FROM exchanges")
                 db.execSQL("UPDATE catalog SET payload=zeroblob(4194304)")
                 check(journal.length() > 512)
                 inspect()
                 marker.writeText(pid)
                 ready.writeText(pid)
-                sendStatus(1, Bundle().apply { putString("stream", "A5a interruption ready\n") })
+                sendStatus(1, Bundle().apply { putString("stream", "A5b interruption ready\n") })
                 // The host force-stops only this disposable app while the transaction remains open.
                 Thread.sleep(60_000)
                 error("host timeout")
@@ -173,14 +265,14 @@ class NativeStorageInstrumentation : Instrumentation() {
         check(ready.delete())
         step = "restart"
         val restored = checkNotNull(store.load(scope))
-        check(restored.summary.revision == 3L && restored.summary.title == title + "2")
-        check(restored.exchanges.map { (it.user.single() as AnthropicUserBlock.Text).text } == listOf(question, question + "2"))
+        check(restored.summary.revision == 5L && restored.summary.title == title + "2")
+        check(restored.exchanges.size == 4)
+        restored.exchanges.takeLast(2).forEach(::exact)
+        exact(checkNotNull(store.load(other)).exchanges.last())
+        check(restored.exchanges.take(2).map { (it.user.single() as AnthropicUserBlock.Text).text } == listOf(question, question + "2"))
         check(restored.exchanges.all { it.assistant.single().text == answer })
         check(store.list(history).size == 2)
         step = "tamper"
-        fun payload(sql: String) = database().use { db ->
-            db.rawQuery("SELECT payload FROM $sql", null).use { check(it.moveToFirst()); it.getBlob(0) }
-        }
         val target = "exchanges WHERE slot=0 AND position=0"
         val original = payload(target)
         suspend fun damage(table: String, where: String, bad: ByteArray, good: ByteArray) {
@@ -188,7 +280,7 @@ class NativeStorageInstrumentation : Instrumentation() {
             write(bad)
             rejects { store.load(scope) }
             rejects { store.list(history) }
-            rejects { store.delete(scope, 3) }
+            rejects { store.delete(scope, 5) }
             check(payload("$table $where").contentEquals(bad))
             write(good)
         }
@@ -197,16 +289,36 @@ class NativeStorageInstrumentation : Instrumentation() {
             ByteArray(NativeArchive.MAX_EXCHANGE + 1))) {
             damage("exchanges", "WHERE slot=0 AND position=0", bad, original)
         }
+        step = "attachment tamper"
+        val where = "WHERE slot=0 AND position=2 AND block=1"
+        val good = payload("attachments $where")
+        for (bad in listOf(payload("attachments WHERE slot=1"), payload("attachments WHERE slot=0 AND position=3"),
+            good.copyOf().also { it[it.lastIndex]++ }, ByteArray(NativePhotoRef.MAX_BYTES + 1))) {
+            damage("attachments", where, bad, good)
+        }
+        database().use { it.execSQL("DELETE FROM attachments $where") }
+        rejects { store.load(scope) }
+        rejects { store.delete(scope, 5) }
+        database().use { it.execSQL("INSERT INTO attachments VALUES(0,2,1,?)", arrayOf(good)) }
+        database().use { it.execSQL("INSERT INTO attachments VALUES(2,0,0,?)", arrayOf(good)) }
+        rejects { store.list(history) }
+        database().use { it.execSQL("DELETE FROM attachments WHERE slot=2") }
         val catalog = payload("catalog")
         damage("catalog", "", catalog.copyOf().also { it[0]++ }, catalog)
         step = "schema"
-        for (version in listOf(0, 2)) {
+        for (version in listOf(0, 1, 3)) {
             database().use { it.version = version }
             rejects { store.load(scope) }
-            database().use { check(it.version == version); it.version = 1 }
+            database().use { check(it.version == version); it.version = 2 }
         }
         step = "quota"
-        for (i in 2 until 16) {
+        for (i in 4 until 14) {
+            store.append(scope, i + 1L, withImage(scope, checkNotNull(store.load(scope)).appendTarget))
+        }
+        val overLimit = withImage(scope, checkNotNull(store.load(scope)).appendTarget)
+        rejects { store.append(scope, 15, overLimit) }
+        check(store.load(scope)?.summary?.revision == 15L)
+        for (i in 14 until 16) {
             val target = checkNotNull(store.load(scope)).appendTarget
             store.append(scope, i + 1L, candidate(scope, question + i, target))
         }
@@ -218,7 +330,9 @@ class NativeStorageInstrumentation : Instrumentation() {
         check(store.load(scope) == null && store.list(history).single().scope == other)
         rejects { store.append(scope, 0, candidate(scope, question), title) }
         rejects { store.append(scope, 17, candidate(scope, question)) }
-        check(store.load(other)?.summary?.revision == 1L)
+        check(store.load(other)?.summary?.revision == 2L)
+        exact(checkNotNull(store.load(other)).exchanges.last())
+        database().use { check(it.compileStatement("SELECT count(*) FROM attachments").simpleQueryForLong() == 1L) }
         inspect()
         marker.writeText(pid)
     }
@@ -228,17 +342,18 @@ class NativeStorageInstrumentation : Instrumentation() {
         step = "durable deletion"
         check(store.list(history).single().scope == other && store.load(scope) == null)
         rejects { store.append(scope, 0, candidate(scope, question), title) }
+        exact(checkNotNull(store.load(other)).exchanges.last())
         step = "concurrent writers"
         val writers = List(2) { NativeConversationStore(targetContext) }
         val results = coroutineScope {
-            writers.map { writer -> async { runCatching { writer.rename(other, 1, title + "3") } } }.map { it.await() }
+            writers.map { writer -> async { runCatching { writer.rename(other, 2, title + "3") } } }.map { it.await() }
         }
-        check(results.single { it.isSuccess }.getOrThrow().revision == 2L)
+        check(results.single { it.isSuccess }.getOrThrow().revision == 3L)
         check(results.single { it.isFailure }.exceptionOrNull() is ConversationStorageException)
         step = "missing tail"
         database().use { it.execSQL("DELETE FROM exchanges WHERE slot=1") }
         rejects { store.load(other) }
-        rejects { store.append(other, 2, candidate(other, question)) }
+        rejects { store.append(other, 3, candidate(other, question)) }
         step = "invalid database"
         val saved = File(dir, "A5aPrivateDamaged")
         check(!saved.exists() && path.renameTo(saved))

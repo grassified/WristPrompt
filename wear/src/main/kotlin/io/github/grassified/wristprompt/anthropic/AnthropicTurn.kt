@@ -46,14 +46,22 @@ internal class AnthropicTurn private constructor(
             val blocks = photos?.records.orEmpty().map { AnthropicUserBlock.Jpeg(it) } + AnthropicUserBlock.Text(prompt)
             AnthropicBlockRequest.checkUser(scope, blocks, OUTPUT_TOKENS)
             val files = photos?.snapshot(scope, current).orEmpty()
+            runInterruptible {
+                fromSnapshots(scope, blocks, OUTPUT_TOKENS, files, null, current, validate)
+            }
+        }
+
+        fun fromSnapshots(scope: ReplayScope, blocks: List<AnthropicUserBlock>, maxTokens: Int,
+            files: List<NativeAttachment>, target: NativeAppendTarget?, current: () -> Boolean,
+            validate: (LibraryImage, ImageContent) -> Unit): AnthropicTurn {
+            val pinned = files.toList()
+            require(pinned.size == blocks.count { it is AnthropicUserBlock.Jpeg })
             val attachments = AnthropicAttachments({ record, content ->
                 if (!current()) throw CancellationException()
                 validate(record, content)
                 if (!current()) throw CancellationException()
-            }) { _, id -> files.single { it.record.id == id } }
-            runInterruptible {
-                AnthropicTurn(AnthropicBlockRequest(scope, blocks, OUTPUT_TOKENS, attachments), files)
-            }
+            }) { _, id -> pinned.single { it.record.id == id } }
+            return AnthropicTurn(AnthropicBlockRequest(scope, blocks, maxTokens, attachments, target), pinned)
         }
     }
 
@@ -67,10 +75,17 @@ internal class AnthropicTurn private constructor(
         /** Never export a mutable reference or strip attachments to fit the text archive. */
         fun textBytes(expected: ReplayScope, previous: NativeEntry?): ByteArray {
             require(files.isEmpty())
+            return forArchive(expected, previous) { _, _ -> error("unexpected image") }.first
+        }
+
+        fun forArchive(expected: ReplayScope, previous: NativeEntry?,
+            validate: (LibraryImage, ImageContent) -> Unit): Pair<ByteArray, NativeExchange> {
             if (previous == null) require(appendTarget == null)
             else requireNotNull(appendTarget).requireMatch(previous)
-            decodeText(expected, bytes)
-            return bytes.copyOf()
+            val attachments = AnthropicAttachments(validate) { _, id -> files.single { it.record.id == id } }
+            val exchange = AnthropicReplayCodec.decode(expected, bytes, attachments)
+            require(files.size == exchange.user.count { it is AnthropicUserBlock.Jpeg })
+            return bytes.copyOf() to exchange
         }
 
         companion object {

@@ -42,7 +42,9 @@ internal class AnthropicAttachments(
     private val validate: (LibraryImage, ImageContent) -> Unit = { record, content -> AndroidImages.validate(record, content) },
     private val resolve: (ReplayScope, String) -> NativeAttachment,
 ) {
-    fun read(scope: ReplayScope, record: LibraryImage): ByteArray = try {
+    fun read(scope: ReplayScope, record: LibraryImage): ByteArray = snapshot(scope, record).image
+
+    fun snapshot(scope: ReplayScope, record: LibraryImage): ImageContent = try {
         val found = resolve(scope, record.id)
         require(found.scope == scope && found.record == record)
         val source = found.content
@@ -53,7 +55,7 @@ internal class AnthropicAttachments(
         // Never hand the encoder an array that a validator can still mutate.
         val frozen = ImageContent(copy.image.copyOf(), copy.thumbnail.copyOf(), copy.width, copy.height)
         ImageWire.validateContent(record, frozen)
-        frozen.image
+        frozen
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
