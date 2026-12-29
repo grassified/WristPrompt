@@ -264,6 +264,20 @@ class NativeArchiveTest {
         checkNotNull(AnthropicTurn.Replay.verify(turn, complete(turn.request)) { true })
     }
 
+    @Test fun callerMutationAfterPreparationCannotChangeReplay() = runBlocking {
+        val original = photo.image.copyOf()
+        val thumbnail = photo.thumbnail.copyOf()
+        val turn = AnthropicTurn.fromSnapshots(scope, listOf(Jpeg(image), Text("after")), 128,
+            listOf(NativeAttachment(scope, image, photo)), null, { true }) { _, _ -> }
+        photo.image.fill(0)
+        photo.thumbnail.fill(0)
+        val replay = checkNotNull(AnthropicTurn.Replay.verify(turn, complete(turn.request)) { true })
+        val row = images.append(scope, 0, null, 0, title, replay)
+        val file = images.restore(scope, 0, 0, row.record, row.entry.photos) { row.photos.getValue(it) }.attachment(0)
+        assertArrayEquals(original, file.image)
+        assertArrayEquals(thumbnail, file.thumbnail)
+    }
+
     @Test fun repeatedIdentitiesStayBoundToEachOccurrenceAndSnapshot() {
         val first = photoCandidate()
         rejects { first.textBytes(scope, null) }
@@ -285,7 +299,12 @@ class NativeArchiveTest {
         val thumbnail = photo.thumbnail.copyOf()
         photo.image.fill(0)
         photo.thumbnail.fill(0)
-        rejects { images.append(scope, 0, null, 0, title, first) }
+        val published = images.append(scope, 0, null, 0, title, first)
+        val saved = images.restore(scope, 0, 0, published.record, published.entry.photos) {
+            published.photos.getValue(it)
+        }.attachment(1)
+        assertArrayEquals(original, saved.image)
+        assertArrayEquals(thumbnail, saved.thumbnail)
         for ((index, row) in listOf(one, two).withIndex()) {
             val ref = entry.photos[index]
             val payload = row.photos.getValue(ref)
@@ -333,7 +352,7 @@ class NativeArchiveTest {
         val mutating = NativeArchive(key) { _, content -> content.thumbnail.fill(0) }
         rejects { mutating.append(scope, 0, null, 0, title, replay) }
         photo.thumbnail[0]++
-        rejects { images.append(scope, 0, null, 0, title, replay) }
+        rejects { photoCandidate() }
     }
 
     @Test fun attachmentQuotasIncludeDuplicatesAndRecoverOnlyAfterTombstone() {

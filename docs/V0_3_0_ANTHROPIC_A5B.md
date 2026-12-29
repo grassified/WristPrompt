@@ -22,7 +22,10 @@ versions and downgrade. A5a cannot read v2.
 
 - Only an original request and its stream-issued completion can produce
   replay. Revalidate the [A4a canonical record](V0_3_0_ANTHROPIC_A4A.md)
-  and every private snapshot. Check the exact scope, pinned non-deleted image metadata,
+  and every private snapshot. After request preflight, the turn takes its
+  own copies of both input arrays before validating and encoding them.
+  Later mutations by the caller cannot invalidate or replace replay.
+  Check the exact scope, pinned non-deleted image metadata,
   lengths, dimensions, both SHA-256 digests and Android decoding of both
   JPEGs. Recheck copies after validation. A missing or invalid block rejects
   the whole exchange.
@@ -59,11 +62,21 @@ versions and downgrade. A5a cannot read v2.
 | One turn | Six distinct image IDs, A4a 4 MiB wire and 512 KiB canonical limits |
 | One conversation | 12 occurrences, 4 MiB sealed attachments, 16 exchanges, 2 MiB sealed exchanges |
 | Entire archive | 48 occurrences, 8 MiB sealed attachments and 8 MiB sealed exchanges |
-| Directory and file | 32 live slots, 128 permanent slots, 256 KiB sealed catalog, 32 MiB database on open |
+| Directory and file | 32 live slots, 128 permanent slots, 256 KiB sealed catalog, 32 MiB database on open and during writes |
 
 Count repeated IDs in separate turns at full cost. The combined 16 MiB
 payload budget excludes the catalog, SQLite pages and journal space.
-There is no disk reservation, eviction or trimming. Delete validates the
+These logical ceilings do not guarantee that every permitted combination
+fits. Overflow and free pages count toward the database size. A desktop
+SQLite allocation probe with 64 KiB pages, 510 exchange blobs of 16,440
+bytes, 48 attachment blobs of 174,762 bytes and a 64 KiB catalog took
+46.125 MiB without the physical cap. This synthetic probe
+used desktop SQLite. Set and check the 32 MiB SQLite
+maximum on each open so a write can fail before it would prevent reopening.
+A full disk or page limit can also prevent migration or cleanup. Existing
+oversized files still fail closed. There is no reservation, eviction or trimming.
+
+Delete validates the
 live scope and revision, removes exactly that slot's rows and advances its
 permanent tombstone atomically. Other conversations and library files are
 independent. There are no external staging files to sweep. Reject unexplained
@@ -129,6 +142,18 @@ Both negative recovery controls failed as expected. No fixture markers
 matched the logcat check. The AVD was removed. This exercise covers process
 death during a simulated transaction. Power loss, reboot, peak watch memory,
 physical performance and live delivery remain unverified.
+
+### Focused finalization
+
+JVM regression tests mutate both caller arrays after preparation and again
+in a separate case after verification. Both stages preserve the original
+bytes. On a fresh disposable API 36 Wear AVD using the A5b APK pair, run
+the checkpoints `prepare`, `photos` and `allocation` in order. The last
+checkpoint deletes attachment rows inside a test transaction and attempts
+a 32 MiB catalog write with the store's page limit. Require SQLiteFullException,
+rollback and exact restored bytes in both conversations. These checks passed.
+The migration and process interruption evidence above comes from the
+earlier A5b run.
 
 ## Before A5c
 

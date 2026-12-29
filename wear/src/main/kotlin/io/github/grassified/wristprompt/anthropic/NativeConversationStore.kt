@@ -20,6 +20,13 @@ import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
+private const val MAX_DATABASE_BYTES = 32L * 1024 * 1024
+
+// SQLite overflow and free pages count against the next open, even when payloads fit.
+internal fun SQLiteDatabase.limitNativeSize() {
+    check(setMaximumSize(MAX_DATABASE_BYTES) == MAX_DATABASE_BYTES)
+}
+
 /** No dependency on legacy history, credentials, UI or transport. All operations see one SQLite snapshot. */
 internal class NativeConversationStore(context: Context) {
     private val directory = context.noBackupFilesDir
@@ -90,7 +97,7 @@ internal class NativeConversationStore(context: Context) {
                         val path = File(directory, NAME)
                         val fresh = !path.exists()
                         if (fresh) require(checkNotNull(directory.list()).none { it.startsWith("$NAME-") })
-                        else require(path.length() in 1..32L * 1024 * 1024)
+                        else require(path.length() in 1..MAX_DATABASE_BYTES)
                         val context = currentCoroutineContext()
                         val archive = NativeArchive(key(fresh), context::ensureActive)
                         val params = SQLiteDatabase.OpenParams.Builder()
@@ -98,6 +105,7 @@ internal class NativeConversationStore(context: Context) {
                             .setErrorHandler(DatabaseErrorHandler { throw ConversationStorageException() })
                             .setJournalMode("DELETE").setSynchronousMode("FULL").build()
                         SQLiteDatabase.openDatabase(path, params).use { db ->
+                            db.limitNativeSize()
                             if (fresh) db.transaction {
                                 db.execSQL(CATALOG)
                                 db.execSQL(EXCHANGES)

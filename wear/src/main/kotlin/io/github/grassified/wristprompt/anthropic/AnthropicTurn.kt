@@ -54,13 +54,21 @@ internal class AnthropicTurn private constructor(
         fun fromSnapshots(scope: ReplayScope, blocks: List<AnthropicUserBlock>, maxTokens: Int,
             files: List<NativeAttachment>, target: NativeAppendTarget?, current: () -> Boolean,
             validate: (LibraryImage, ImageContent) -> Unit): AnthropicTurn {
-            val pinned = files.toList()
-            require(pinned.size == blocks.count { it is AnthropicUserBlock.Jpeg })
+            require(files.size == blocks.count { it is AnthropicUserBlock.Jpeg })
+            val sources = files.toList()
+            val pinned = mutableListOf<NativeAttachment>()
             val attachments = AnthropicAttachments({ record, content ->
                 if (!current()) throw CancellationException()
                 validate(record, content)
                 if (!current()) throw CancellationException()
-            }) { _, id -> pinned.single { it.record.id == id } }
+            }) { _, id ->
+                // Resolve only after request preflight. Own both arrays before validation and encoding.
+                val source = sources.single { it.record.id == id }
+                val file = source.content
+                require(file.image.size <= ImageLimits.MAX_IMAGE_BYTES && file.thumbnail.size <= ImageLimits.MAX_THUMB_BYTES)
+                val owned = ImageContent(file.image.copyOf(), file.thumbnail.copyOf(), file.width, file.height)
+                NativeAttachment(source.scope, source.record, owned).also { pinned.add(it) }
+            }
             return AnthropicTurn(AnthropicBlockRequest(scope, blocks, maxTokens, attachments, target), pinned)
         }
     }

@@ -58,6 +58,7 @@ class NativeStorageInstrumentation : Instrumentation() {
                     "prepare" -> prepare()
                     "migrate" -> migrate()
                     "photos" -> photos()
+                    "allocation" -> allocation()
                     "interrupt" -> interrupt()
                     "reopen" -> reopen()
                     "verify" -> verify()
@@ -231,6 +232,32 @@ class NativeStorageInstrumentation : Instrumentation() {
         checkNotNull(store.load(scope)).exchanges.takeLast(2).forEach(::exact)
         inspect()
         marker.writeText(pid)
+    }
+
+    private suspend fun allocation() {
+        step = "physical limit"
+        check(marker.readText() != pid && !ready.exists())
+        exact(checkNotNull(store.load(scope)).exchanges.last())
+        // Exercise the connection limit independently of the much smaller per-row limits.
+        database().use { db ->
+            db.limitNativeSize()
+            db.beginTransaction()
+            try {
+                db.execSQL("DELETE FROM attachments")
+                val failure = runCatching {
+                    db.execSQL("UPDATE catalog SET payload=zeroblob(33554432)")
+                }.exceptionOrNull()
+                check(failure is android.database.sqlite.SQLiteFullException)
+            } finally {
+                // SQLITE_FULL can already have rolled back the native transaction.
+                try { db.endTransaction() } catch (_: android.database.sqlite.SQLiteException) {
+                    check(!db.inTransaction())
+                }
+            }
+        }
+        check(path.length() <= 32L * 1024 * 1024)
+        exact(checkNotNull(store.load(scope)).exchanges.last())
+        exact(checkNotNull(store.load(other)).exchanges.last())
     }
 
     private fun interrupt() {
