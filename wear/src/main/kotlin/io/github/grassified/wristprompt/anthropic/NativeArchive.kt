@@ -16,7 +16,24 @@ internal class NativeHistoryScope(
 }
 
 internal class NativeSummary(val scope: ReplayScope, val title: String, val revision: Long, val count: Int)
-internal class NativeConversation(val summary: NativeSummary, val exchanges: List<NativeExchange>)
+internal class NativeConversation(entry: NativeEntry, val exchanges: List<NativeExchange>) {
+    val summary = entry.summary()
+    val appendTarget = NativeAppendTarget(entry)
+}
+
+/** Captured before request construction. The ordered prefix fixes both history and next position. */
+internal class NativeAppendTarget(entry: NativeEntry) {
+    private val scope = entry.scope
+    private val revision = entry.revision
+    private val prefix = entry.hashes.toList()
+
+    init { require(!entry.deleted) }
+
+    fun requireMatch(current: NativeEntry) {
+        current.requireLive(scope, revision)
+        require(current.hashes == prefix)
+    }
+}
 
 /** A slot is permanent. Even deletion retains the authenticated scope and advances revision. */
 @Serializable
@@ -100,7 +117,7 @@ internal class NativeArchive(private val key: SecretKey) {
             require(initialTitle == null)
         }
         val hashes = previous?.hashes.orEmpty()
-        val record = GcmRecord.encrypt(candidate.textBytes(scope), key, aad(scope, slot, hashes.size))
+        val record = GcmRecord.encrypt(candidate.textBytes(scope, previous), key, aad(scope, slot, hashes.size))
         require(record.size <= MAX_EXCHANGE)
         val next = NativeEntry(scope, previous?.title ?: requireNotNull(initialTitle), Math.addExact(revision, 1),
             hashes + digest(record), (previous?.bytes ?: 0) + record.size)

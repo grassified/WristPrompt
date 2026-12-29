@@ -65,9 +65,9 @@ class NativeStorageInstrumentation : Instrumentation() {
         }
     }
 
-    private fun candidate(binding: ReplayScope, text: String): AnthropicTurn.Replay {
+    private fun candidate(binding: ReplayScope, text: String, target: NativeAppendTarget? = null): AnthropicTurn.Replay {
         val request = AnthropicBlockRequest(binding, listOf(AnthropicUserBlock.Text(text)), 128,
-            AnthropicAttachments { _, _ -> error("unexpected") })
+            AnthropicAttachments { _, _ -> error("unexpected") }, target)
         fun event(type: String, fields: String = "") = "event: $type\ndata: {\"type\":\"$type\"$fields}\n\n"
         val wire = event("message_start",
             ""","message":{"type":"message","role":"assistant","id":"msg_a","model":"claude-test","content":[],"stop_reason":null}""") +
@@ -107,8 +107,14 @@ class NativeStorageInstrumentation : Instrumentation() {
         check(!keys().containsAlias(alias) && path.readBytes().contentEquals(sentinel))
         check(path.renameTo(File(dir, "A5aPrivateSentinel")))
         step = "append"
-        store.append(scope, 0, candidate(scope, question), title)
-        store.append(scope, 1, candidate(scope, question + "2"))
+        val first = candidate(scope, question)
+        store.append(scope, 0, first, title)
+        rejects { store.append(scope, 1, first) }
+        val target = checkNotNull(store.load(scope)).appendTarget
+        val second = candidate(scope, question + "2", target)
+        store.append(scope, 1, second)
+        rejects { store.append(scope, 2, second) }
+        rejects { store.append(scope, 2, candidate(scope, question, target)) }
         store.append(other, 0, candidate(other, question), title)
         step = "key"
         val key = keys().getKey(alias, null) as SecretKey
@@ -121,7 +127,9 @@ class NativeStorageInstrumentation : Instrumentation() {
         rejects { store.rename(foreign, 2, title) }
         rejects { store.delete(foreign, 2) }
         rejects { store.append(scope, 2, candidate(other, question)) }
+        val pending = candidate(scope, question, checkNotNull(store.load(scope)).appendTarget)
         check(store.rename(scope, 2, title + "2").revision == 3L)
+        rejects { store.append(scope, 3, pending) }
         rejects { store.rename(scope, 2, title) }
         rejects { store.append(scope, 2, candidate(scope, question)) }
         rejects { store.delete(scope, 2) }
@@ -188,8 +196,12 @@ class NativeStorageInstrumentation : Instrumentation() {
             database().use { check(it.version == version); it.version = 1 }
         }
         step = "quota"
-        for (i in 2 until 16) store.append(scope, i + 1L, candidate(scope, question + i))
-        rejects { store.append(scope, 17, candidate(scope, question)) }
+        for (i in 2 until 16) {
+            val target = checkNotNull(store.load(scope)).appendTarget
+            store.append(scope, i + 1L, candidate(scope, question + i, target))
+        }
+        val full = checkNotNull(store.load(scope)).appendTarget
+        rejects { store.append(scope, 17, candidate(scope, question, full)) }
         check(store.load(scope)?.exchanges?.size == 16)
         step = "tombstone"
         store.delete(scope, 17)

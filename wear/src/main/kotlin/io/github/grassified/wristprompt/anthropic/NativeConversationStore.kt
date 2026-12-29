@@ -41,7 +41,7 @@ internal class NativeConversationStore(context: Context) {
         val slot = catalog.slot(scope)
         val entry = catalog.entries.getOrNull(slot) ?: return@access null
         require(entry.scope == scope)
-        if (entry.deleted) null else NativeConversation(entry.summary(), read(slot, entry))
+        if (entry.deleted) null else NativeConversation(entry, read(slot, entry))
     }
 
     suspend fun append(scope: ReplayScope, revision: Long, candidate: AnthropicTurn.Replay,

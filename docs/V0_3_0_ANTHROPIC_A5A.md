@@ -61,6 +61,39 @@ writers. There is no external monotonic counter. No hardware backing claim.
   A late completion cannot reuse that slot or UUID. A lost result may follow
   a successful commit. Reload before deciding what happened, never auto-retry.
 
+## Completion and position
+
+GCM authenticates the position chosen by the writer. On its own, it cannot
+tell whether a writer encrypted the same completion again at the next position.
+The stream verifies the original request by identity. That request now fixes
+the local append precondition **before** a completion exists. Both replay
+factories carry that same precondition. Wrapping the result again cannot
+change it, and rebuilding the request loses the stream identity.
+
+- A request without a target can only create a new conversation at position
+  zero with revision zero. This is the only case produced by A4b.
+- For subsequent positions a verified load supplies an immutable snapshot
+  of scope, revision and the ordered ciphertext digests. The prefix length
+  fixes the next position. Append checks the request's snapshot against the
+  authenticated live catalog in the same transaction as publication. A newer
+  revision argument cannot rebase a stale completion, even after a rename.
+  Different histories at equal revision and length fail too.
+- One completion can publish at most once along an intact history. Competing
+  requests for the same position cannot both win. Independently completed
+  turns can have identical canonical content. There is no content deduplication,
+  persistent inference receipt or guarantee against restoring an old snapshot.
+
+The process mutex covers all store instances. Cooperating processes must use
+the same lock file and no-backup directory. The file lock spans key and
+database opening through transaction completion and database close. Waiting
+on the file lock and platform calls can delay cancellation. The store checks
+cancellation before the operation and again before marking the transaction
+successful. An observed cancellation there rolls back the operation. Initial
+key and empty database provisioning are separate. Cancellation after the
+last check, commit errors or loss of the return value can leave an uncertain
+outcome. Reload and reconcile before another action. Neither matching text
+nor an advanced revision proves which competing operation committed.
+
 ## Bounds and recovery
 
 | Scope | Ceiling |
@@ -78,6 +111,13 @@ no disk space in advance. Reject overflow without eviction or truncation.
 SQL bounds blob projections before CursorWindow transfer and caps rows at
 the authenticated count plus one. A full scan trades bounded I/O for detection
 of orphans and truncation. Watch latency at capacity remains unmeasured.
+
+Each new conversation consumes one permanent slot across all owners and
+generations. Deleting every conversation still leaves 128 slots occupied
+once that many identities have been created. Further creation then fails,
+even with free bytes and no live conversations. Existing live slots can
+still be updated within quota. There is no automatic recycling or reset.
+A future retention design must preserve protection against stale writers.
 
 Only a fresh namespace can provision a new key. Missing keys, missing database
 with a surviving key, incomplete provisioning, invalid ciphertext and unknown
@@ -129,3 +169,16 @@ quotas, crash and cancellation rollback, orphan collection, tombstone cleanup
 and migration tests. Library changes must never invalidate committed copies.
 Keep rejecting image turns intact until these checks exist. Later integration
 must independently recheck the current operation, lease and billing target.
+
+## Before A5c
+
+The append target is a local write precondition. It adds nothing to the
+single-turn request body and cannot demonstrate which history the provider
+received. Later integration must derive the target and actual request from
+one verified load, bind the exact ordered history used on the wire to that
+operation and recheck cumulative limits. Preserve the original request and
+terminal result through a single commit decision shared with Stop. Recheck
+the active operation, credential lease, billing route, scope and model at
+dispatch and commit. Resolve ambiguous outcomes without automatic inference
+or storage retries. Never silently skip a rejected exchange, reconstruct
+from display text or treat a local commit as proof of provider delivery.

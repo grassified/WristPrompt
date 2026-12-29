@@ -66,6 +66,8 @@ internal class AnthropicBlockRequest(
     blocks: List<AnthropicUserBlock>,
     val maxTokens: Int,
     attachments: AnthropicAttachments,
+    // Local optimistic write precondition only. A4b sends one turn and always targets a new conversation.
+    val appendTarget: NativeAppendTarget? = null,
 ) : AnthropicRequest {
     override val model = AnthropicModel(scope.model)
     override val body: String
